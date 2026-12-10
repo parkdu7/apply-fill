@@ -1,6 +1,7 @@
 // 폼 필드/버튼 추출. LLM이 읽기 좋게 라벨·섹션·선택지만 압축해서 돌려준다.
 import { noticeOf } from './files.js';
 import { classifyButton } from './actions.js';
+import { CAL_CONTENT, CAL_TRIGGER, calOuterInput, calTriggerValue, closeOpenCals, isCalInput } from './calendar.js';
 import {
   byPrecedingText,
   collectHeadings,
@@ -155,8 +156,8 @@ function isEssay(label: string, section = ''): boolean {
   return (QUESTION_FORM.test(label) || label.length > 25) && !DESCRIPTION_LABEL.test(label);
 }
 
-function base(el: HTMLElement, kind: FieldKind, headings: Heading[]): { field: Field; labelSrc: Node | null; row?: LabelHit } {
-  const hit = fieldLabel(el);
+function base(el: HTMLElement, kind: FieldKind, headings: Heading[], skipAria = false): { field: Field; labelSrc: Node | null; row?: LabelHit } {
+  const hit = fieldLabel(el, skipAria);
   const { label, required } = stripMarks(hit.text);
   const field: Field = { key: '', kind, label };
   const section = sectionOf(el, headings);
@@ -199,7 +200,8 @@ function describeInput(el: HTMLInputElement, headings: Heading[]): Entry | null 
   let manual = manualFor(el, field);
   if (type === 'file') manual = 'file';
   else if (type === 'password') manual = 'password';
-  if (kind === 'text' && looksLikeDate(el, field.label)) kind = field.kind = 'date';
+  if (kind === 'text' && (isCalInput(el) || looksLikeDate(el, field.label))) kind = field.kind = 'date';
+  if (isCalInput(el)) field.hint = field.hint ? `${field.hint} · ${CAL_HINT}` : CAL_HINT;
   if (!manual && el.readOnly && kind !== 'date') manual = 'readonly';
   if (el.value && type !== 'file' && type !== 'password') field.value = short(el.value);
   if (type === 'file') {
@@ -242,6 +244,28 @@ function describeTextarea(el: HTMLTextAreaElement, headings: Heading[]): Entry |
   const manual = manualFor(el, field) ?? (isEssay(field.label, field.section) ? 'essay' : el.readOnly ? 'readonly' : undefined);
   if (manual) field.manual = manual;
   return { field, els: [el], anchor: el, labelSrc };
+}
+
+const CAL_HINT = '달력 칸: YYYY-MM-DD로 보내면 달력에서 골라요 (월만 고르는 칸은 월까지만 들어가요)';
+
+/**
+ * 버튼만 있는 달력 칸 (Ark UI DatePicker, 그리팅): 버튼 글자가 값("2021. 04") 또는 안내문("날짜 선택")이다.
+ * aria-label은 "Open calendar"라서 칸 이름으로 쓰지 않는다. 칸 자리에 입력 칸이 같이 있으면 그 입력 칸이 칸이다.
+ */
+function describeCalTrigger(el: HTMLElement, headings: Heading[]): Entry | null {
+  if (hidden(el) || !visible(el) || el.closest(CAL_CONTENT) || calOuterInput(el)) return null;
+  const { field, labelSrc, row } = base(el, 'date', headings, true);
+  const value = calTriggerValue(el);
+  // 비어 있을 때 보이는 안내문("입학일", "날짜 선택")을 기억해 둔다 (고른 뒤에도 칸 이름으로 쓰려고)
+  if (!value) el.dataset.clfPh = clean(textOf(el, 40));
+  const shown = el.dataset.clfPh;
+  if (value) field.value = short(value);
+  if (shown && !field.label) field.label = shown;
+  else if (shown && shown !== field.label) field.placeholder = shown;
+  field.hint = field.hint ? `${field.hint} · ${CAL_HINT}` : CAL_HINT;
+  const manual = manualFor(el, field);
+  if (manual) field.manual = manual;
+  return { field, els: [el], anchor: el, labelSrc, row };
 }
 
 function describeListbox(el: HTMLElement, headings: Heading[]): Entry | null {
@@ -398,6 +422,8 @@ function iconOnly(e: Element | null): boolean {
  */
 function dropdownCandidate(el: HTMLElement): boolean {
   if (el.dataset.clfDrop === '0') return false;
+  // 달력 칸(Ark UI)의 여는 버튼과 달력 안의 칸·넘김 버튼은 드롭다운이 아니다
+  if (el.closest('[data-scope="date-picker"]')) return false;
   if (el.tagName !== 'BUTTON' && el.getAttribute('role') !== 'button') return false;
   if (el.matches('[aria-haspopup="listbox"], [aria-pressed], [role="tab"], [role="radio"]')) return false;
   if (hidden(el) || !visible(el) || el.closest('[role="listbox"], [role="menu"], header, footer, [data-clf-kind="toggle"]')) return false;
@@ -686,6 +712,8 @@ function scanButtons(root: ParentNode, headings: Heading[], used: Set<string>): 
     const li = el.closest('li');
     if (li?.parentElement && floating(li.parentElement)) continue;
     if (el.closest('[class*="InputAdornment"], [class*="Autocomplete-endAdornment"]')) continue;
+    // 달력 칸(Ark UI)의 여는 버튼과 달력 안의 버튼은 칸의 일부다 (fill_fields가 달력을 직접 다룬다)
+    if (el.closest('[data-scope="date-picker"]')) continue;
     if (!visible(el)) continue;
     const parentButton = el.parentElement?.closest(BUTTON_SELECTOR);
     if (parentButton && taken.has(parentButton)) continue;
@@ -719,6 +747,32 @@ function scanButtons(root: ParentNode, headings: Heading[], used: Set<string>): 
   return out;
 }
 
+const TEXT_INPUTS = 'input:not([type]), input[type="text"], input[type="search"]';
+
+/**
+ * 검색 팝업으로만 넣는 칸(읽기 전용 칸, div로 그린 칸)에 팝업을 여는 키를 붙인다 (scanButtons 뒤에 부른다).
+ * 가까운 검색 버튼(같은 칸·같은 줄 안) → 없으면 칸 자체가 눌리는 칸(onclick, 손가락 커서)이면 그 칸의 키.
+ */
+function annotateLookups(entries: Entry[]): void {
+  const cands = entries.filter((e) => e.field.manual === 'readonly' || e.field.manual === 'popup' || e.field.manual === 'address');
+  if (!cands.length) return;
+  for (const btn of Array.from(document.querySelectorAll<HTMLElement>('[data-clf-kind="button:search"]'))) {
+    if (!btn.dataset.clf || !visible(btn)) continue;
+    let best: Entry | undefined;
+    for (let box = btn.parentElement, i = 0; box && box !== document.body && i < 3 && !best; box = box.parentElement, i++) {
+      const b = box;
+      const inside = cands.filter((e) => b.contains(e.anchor) && !e.field.lookup);
+      // 버튼 바로 앞의 칸 (없으면 바로 뒤의 칸). 한 줄에 검색 버튼이 둘이면(주전공·복수전공) 차례로 짝지어진다
+      best = inside.filter((e) => precedes(e.anchor, btn)).pop() ?? inside[0];
+      if (b.matches('tr, form, fieldset') || b.querySelectorAll(TEXT_INPUTS).length > 6) break;
+    }
+    if (best) best.field.lookup = btn.dataset.clf;
+  }
+  for (const e of cands) {
+    if (!e.field.lookup && (e.anchor.hasAttribute('onclick') || getComputedStyle(e.anchor).cursor === 'pointer')) e.field.lookup = e.field.key;
+  }
+}
+
 /** 카드형 반복 섹션: 머리글에 추가 버튼이 있는 카드마다 저장된 행(수정 버튼이 있는 줄)을 모은다 */
 function scanCards(root: ParentNode): CardSection[] {
   const out: CardSection[] = [];
@@ -745,6 +799,7 @@ function scanCards(root: ParentNode): CardSection[] {
 
 /** 열려 있는 드롭다운이 있으면 닫는다 (모달처럼 화면을 가리므로). Escape는 쓰지 않는다. */
 async function closeStrayListboxes(): Promise<void> {
+  await closeOpenCals();
   for (const lb of openListboxes()) {
     if (lb.closest('[class*="Popover-root"], [class*="Menu-root"], [class*="Popper"], [class*="Autocomplete-popper"]')) await closeListbox(lb);
   }
@@ -780,6 +835,8 @@ export async function scan(opts: ScanOptions = {}): Promise<PageScan> {
     if (hidden(el)) continue;
     // 폼 빌더의 contenteditable 라벨·설명은 칸이 아니다. antd Select 안의 검색 input은 트리거(.ant-select-selector)로 읽는다
     if (isLabelEditable(el) || el.closest('.ant-select')) continue;
+    // 달력 팝업 안의 입력 칸은 달력 칸의 일부다
+    if (el.closest(CAL_CONTENT)) continue;
     let entry: Entry | null = null;
     if (el instanceof HTMLInputElement) {
       const type = el.type.toLowerCase();
@@ -813,6 +870,10 @@ export async function scan(opts: ScanOptions = {}): Promise<PageScan> {
   const toggleGroups = findToggleGroups(root);
   for (const group of toggleGroups) {
     const e = describeToggleGroup(group, headings);
+    if (e) entries.push(e);
+  }
+  for (const t of Array.from(root.querySelectorAll<HTMLElement>(CAL_TRIGGER))) {
+    const e = describeCalTrigger(t, headings);
     if (e) entries.push(e);
   }
   const inToggle = (el: Element) => toggleGroups.some((g) => g.contains(el));
@@ -855,6 +916,7 @@ export async function scan(opts: ScanOptions = {}): Promise<PageScan> {
   annotateDialPairs(entries);
 
   const buttons = scanButtons(root, headings, used);
+  annotateLookups(entries);
   const result: PageScan = {
     url: location.href,
     title: document.title,

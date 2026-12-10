@@ -58,3 +58,26 @@ ol#log pre { white-space: pre-wrap; font-size: 11px; max-height: 240px; overflow
 .list li .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 form#questions label { display: block; margin: 8px 0 4px; }
 form#questions input[type='text'] { width: 100%; }
+
+/* 위쪽 고정: 제목·탭, 그리고 진행 탭의 실행 줄 (기록이 길어져도 [채우기]·[기록 지우기]가 보인다) */
+#top { position: sticky; top: 0; z-index: 5; background: var(--bg); }
+nav button { position: relative; padding: 10px 0; }
+nav button:hover { color: var(--fg); background: var(--card); }
+.badge { display: inline-block; min-width: 16px; margin-left: 4px; padding: 0 5px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 10px; line-height: 16px; font-weight: 600; vertical-align: 1px; }
+.badge.warn { background: var(--warn); }
+#runbar { position: sticky; top: var(--top-h, 78px); z-index: 4; background: var(--bg); margin: -12px -12px 0; padding: 8px 12px 2px; border-bottom: 1px solid var(--line); }
+#runbar .row { margin: 4px 0; }
+#runbar .logbar { gap: 10px; }
+.grow { flex: 1; }
+.chk { display: inline-flex; gap: 3px; align-items: center; cursor: pointer; }
+#elapsed { font-variant-numeric: tabular-nums; }
+ol#log.brief li.tool { display: none; }
+ol#log li.start { font-weight: 600; }
+ol#log li.sep { border-bottom: 0; padding: 10px 0 2px; color: var(--muted); font-size: 11px; }
+button.float { position: fixed; right: 12px; bottom: 12px; border-radius: 99px; background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 2px 8px rgb(0 0 0 / 25%); }
+#profile-summary ul { margin: 4px 0 0; padding-left: 18px; }
+#profile-summary .warn { color: var(--warn); }
+#profile-raw { margin-top: 10px; }
+#profile-raw summary { cursor: pointer; }
+textarea#profile { height: 50vh; }
+nav button { border-radius: 0; }

@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>이력서 작성 (recruiter형)</title>
+<!--
+  채용 솔루션(recruiter.co.kr 계열) 지원서를 흉내 낸 테스트 페이지. 실제 사이트 코드는 쓰지 않는다.
+  - 성별: 첫 라디오에만 id가 있고 그룹 라벨 <label for>가 그 id를 가리킨다
+  - 학교·자격증 검색: input[type=search] "키워드 입력 후 Enter로 검색", keypress의 e.keyCode === 13에만 검색 (jQuery식)
+  - 주소: [우편번호] 버튼 → <form>으로 통째로 감싼 모달, postcodify식 결과 줄, 고른 뒤 상세주소를 넣어야 [저장]이 켜진다
+-->
+<style>
+  .hide { display: none; }
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.3); }
+  .modal { position: absolute; top: 30px; left: 30px; width: 540px; background: #fff; padding: 10px; }
+  .postcodify_search_result { cursor: pointer; border-bottom: 1px solid #ddd; }
+  .postcodify_search_result a, .postcodify_search_result div { cursor: pointer; }
+  .searchResult li button { display: block; }
+</style>
+</head>
+<body>
+<form id="resume" action="/submitted" method="post">
+  <section>
+    <h1>인적사항</h1>
+    <div class="row">
+      <label class="title required" for="genderFlag">성별</label>
+      <div class="radio">
+        <label><input type="radio" name="genderFlag" value="M" required id="genderFlag"><span class="label">남</span></label>
+        <label><input type="radio" name="genderFlag" value="F" required><span class="label">여</span></label>
+      </div>
+    </div>
+    <div class="subject"><h2 class="h2 required">주소</h2>
+      <div data-row="address" class="row address">
+        <label class="title" for="">현주소</label>
+        <div>
+          <button type="button" class="btn btn-add" data-type="currentAddress">우편번호</button>
+          <span class="postCode" data-type="currentAddress"></span>
+          <input type="hidden" name="currentAddress.zipCode" id="zip" value="">
+        </div>
+        <div>
+          <label><input type="text" required name="currentAddress.address" id="addr" maxlength="128" value="" class="text" readonly></label>
+          <label><input type="text" name="currentAddress.detailAddress" id="addr2" maxlength="128" class="text"></label>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h1>대학교</h1>
+    <div class="row">
+      <label class="title">학교명</label>
+      <div class="span">
+        <div class="search"><label><input type="search" id="college" class="text" data-type="college" placeholder="키워드 입력 후 &quot;Enter&quot;로 검색" autocomplete="off"><span class="label">학교검색</span></label><div class="searchResult"></div></div>
+        <input type="hidden" name="college.academyName" id="collegeName" value=""><span class="searchResultName"></span>
+        <input type="hidden" name="college.academyCode" id="collegeCode" value="">
+      </div>
+    </div>
+  </section>
+  <section>
+    <h1>자격증 / 면허증</h1>
+    <div class="row">
+      <label class="title">자격증명</label>
+      <div class="span">
+        <div class="search"><label><input type="search" id="license" class="text" data-type="license" placeholder="키워드 입력 후 &quot;Enter&quot;로 검색" autocomplete="off"><span class="label">자격증검색</span></label><div class="searchResult"></div></div>
+        <input type="hidden" id="licenseCode" value=""><span class="searchResultName"></span>
+      </div>
+    </div>
+  </section>
+  <button type="submit">제출하기</button>
+</form>
+<script>
+  window.submitted = 0;
+  document.getElementById('resume').addEventListener('submit', (e) => { e.preventDefault(); window.submitted++; });
+
+  const DB = {
+    college: [['10001', '고려대학교'], ['10002', '고려대학교(세종)'], ['10003', '고려사이버대학교'], ['10004', '한국대학교']],
+    license: [['20001', '정보처리기사'], ['20002', '정보처리기능사'], ['20003', '정보처리산업기사']],
+  };
+  // jQuery 2식: keypress에서 e.keyCode만 본다
+  document.addEventListener('keypress', (e) => {
+    const input = e.target;
+    if (!(input instanceof HTMLInputElement) || input.type !== 'search' || e.keyCode !== 13) return;
+    e.preventDefault();
+    const wrap = input.closest('div.search');
+    const result = wrap.querySelector('div.searchResult');
+    const q = input.value.trim();
+    const hits = DB[input.dataset.type].filter(([, n]) => n.includes(q));
+    if (!hits.length) {
+      result.innerHTML = '<div class="noResult">검색결과가 없습니다.</div>';
+      return;
+    }
+    result.innerHTML = '<ul class="searchResultList">' + hits.map(([c, n]) => `<li><button type="button" class="ellipsis" data-code="${c}" title="${n}">${n.replace(q, '<strong>' + q + '</strong>')}</button></li>`).join('') + '</ul>';
+    result.querySelectorAll('button[data-code]').forEach((b) => b.addEventListener('click', () => {
+      const span = wrap.closest('div.span');
+      span.querySelector('span.searchResultName').textContent = b.title;
+      const hidden = span.querySelectorAll('input[type=hidden]');
+      hidden[0].value = input.dataset.type === 'college' ? b.title : b.dataset.code;
+      if (hidden[1]) hidden[1].value = b.dataset.code;
+      result.innerHTML = '';
+      input.value = b.title;
+    }));
+  });
+  // 그냥 글자만 치면 아무 일도 없다 (자동완성 없음)
+
+  const ADDR = [
+    { code5: '04524', addr: '서울특별시 중구 세종대로 110', extra: '(태평로1가 31)', old: '명동; 서울특별시청' },
+    { code5: '04525', addr: '서울특별시 중구 세종대로 110-1', extra: '(태평로1가 32)', old: '' },
+  ];
+  let interval;
+  document.querySelector('.btn-add').addEventListener('click', (e) => {
+    const parent = e.target.closest('.address');
+    const t = [];
+    t.push('<form id="modalFrm"><div id="modal" class="modal-bg"><div class="modal">');
+    t.push('<h1 class="h1">우편번호 찾기<button type="button" data-button="modalClose" class="btn-close-modal"></button></h1><div class="modal-body">');
+    t.push('<div class="searchAppAdressForm" id="searchAppAdressForm"><div class="postcodify_search_controls"><input type="text" class="keyword" id="pc_kw" placeholder="예 : 반포대교로 201, 국립중앙도서관"><button type="button" class="search_button">검색</button></div></div>');
+    t.push('<div><div id="searchAppAdressResult" class="hide"></div><div class="emptySearchAddress"><dl><dt>신주소</dt><dd>도로명 + 건물번호</dd></dl><button class="btn btn-mini" data-button="toExternalAddress" type="button">직접입력</button></div></div>');
+    t.push('<div class="inputSearchAddress internal hide"><div class="row"><label class="title">기본주소</label><input type="text" class="text postcode" value="-" readonly><input type="text" class="text address" readonly></div>');
+    t.push('<div class="row"><label class="title">상세주소</label><input type="text" class="text details" maxlength="128" placeholder="상세주소를 입력하세요"></div></div>');
+    t.push('</div><div id="modalBtnSet" class="btn-set"><button type="button" class="btn btn-big" data-button="modalSubmit" disabled>저장</button><button type="button" class="btn btn-big btn-ng" data-button="modalCancel">취소</button></div>');
+    t.push('</div></div></form>');
+    document.body.insertAdjacentHTML('beforeend', t.join(''));
+    const modal = document.getElementById('modal');
+    const $ = (s) => modal.querySelector(s);
+    const close = () => { clearInterval(interval); document.getElementById('modalFrm').remove(); };
+    $('[data-button=modalCancel]').addEventListener('click', close);
+    $('[data-button=modalClose]').addEventListener('click', close);
+    $('[data-button=modalSubmit]').addEventListener('click', () => {
+      parent.querySelector('[name$=".zipCode"]').value = $('.internal input.postcode').value;
+      parent.querySelector('span.postCode').textContent = $('.internal input.postcode').value;
+      parent.querySelector('[name$=".address"]').value = $('.internal input.address').value;
+      parent.querySelector('[name$=".detailAddress"]').value = $('.internal input.details').value;
+      close();
+    });
+    interval = setInterval(() => {
+      const ok = $('.internal input.postcode').value !== '-' && $('.internal input.address').value && $('.internal input.details').value;
+      $('[data-button=modalSubmit]').disabled = !ok;
+    }, 400);
+    const results = $('#searchAppAdressResult');
+    const search = () => {
+      const q = $('#pc_kw').value.trim();
+      results.querySelectorAll('.postcodify_search_result, .postcodify_search_status').forEach((r) => r.remove());
+      if (q.length < 3) {
+        results.insertAdjacentHTML('beforeend', '<div class="too_short postcodify_search_status">검색어는 3글자 이상 입력해 주십시오.</div>');
+        results.classList.remove('hide');
+        return;
+      }
+      results.classList.remove('hide');
+      $('.emptySearchAddress').classList.add('hide');
+      $('.inputSearchAddress.internal').classList.remove('hide');
+      // 서버 응답이 늦게 온다
+      setTimeout(() => {
+        const hits = ADDR.filter((a) => a.addr.includes(q.replace(/^서울\S*\s+(중구\s+)?/, '')));
+        if (!hits.length) {
+          results.insertAdjacentHTML('beforeend', '<div class="empty postcodify_search_status">검색 결과가 없습니다.</div>');
+          return;
+        }
+        for (const a of hits) {
+          const row = document.createElement('div');
+          row.className = 'postcodify_search_result';
+          row.innerHTML = `<div class="code6">000-000</div><div class="code5">${a.code5}</div><div class="address"><a class="selector" href="#"><span class="address_info">${a.addr}</span><span class="extra_info">${a.extra}</span></a>${a.old ? '<a class="show_old_addresses" href="#">▼</a>' : ''}</div>${a.old ? `<div class="old_addresses" style="display:none">${a.old}</div>` : ''}`;
+          row.querySelector('a.selector').addEventListener('click', (ev) => {
+            ev.preventDefault();
+            $('.internal input.postcode').value = a.code5;
+            $('.internal input.address').value = a.addr;
+            $('.internal input.details').focus();
+          });
+          results.appendChild(row);
+        }
+      }, 400);
+    };
+    $('.search_button').addEventListener('click', search);
+    $('#pc_kw').addEventListener('keypress', (ev) => { if (ev.keyCode === 13) { ev.preventDefault(); search(); } });
+    $('#pc_kw').focus();
+  });
+</script>
+</body>
+</html>

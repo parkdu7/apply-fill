@@ -7,34 +7,46 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <header>
-      <strong>CareerLog</strong>
-      <span id="conn" class="pill">확인 중…</span>
-    </header>
-    <nav id="tabs">
-      <button data-tab="run" class="on">진행</button>
-      <button data-tab="files">파일</button>
-      <button data-tab="accounts">계정</button>
-      <button data-tab="profile">프로필</button>
-    </nav>
+    <div id="top">
+      <header>
+        <strong>CareerLog</strong>
+        <span id="conn" class="pill">확인 중…</span>
+      </header>
+      <nav id="tabs">
+        <button data-tab="run" class="on" title="Alt+1">진행<span class="badge" id="badge-run" hidden></span></button>
+        <button data-tab="files" title="Alt+2">파일<span class="badge" id="badge-files" hidden></span></button>
+        <button data-tab="accounts" title="Alt+3">계정</button>
+        <button data-tab="profile" title="Alt+4">프로필<span class="badge warn" id="badge-profile" hidden></span></button>
+      </nav>
+    </div>
 
     <main>
       <section id="tab-run">
-        <div id="status" class="card small"></div>
-        <div class="row">
-          <button id="fill" class="primary">이 탭 채우기</button>
-          <button id="cancel" hidden>멈춤</button>
-          <select id="model" title="모델">
-            <option value="">기본 모델</option>
-            <option value="sonnet">Sonnet</option>
-            <option value="haiku">Haiku (빠름)</option>
-            <option value="opus">Opus</option>
-          </select>
+        <div id="runbar">
+          <div class="row">
+            <button id="fill" class="primary">이 탭 채우기</button>
+            <button id="cancel" hidden>멈춤</button>
+            <select id="model" title="모델: Sonnet이 빠르고 사용량이 적어요. 잘 못 채우면 Opus로 바꿔 보세요.">
+              <option value="sonnet">Sonnet (권장)</option>
+              <option value="haiku">Haiku (가장 빠름)</option>
+              <option value="opus">Opus (꼼꼼·느림)</option>
+              <option value="cli">Claude Code 기본값</option>
+            </select>
+            <span id="elapsed" class="small"></span>
+          </div>
+          <div class="row logbar">
+            <span id="log-count" class="small"></span>
+            <span class="grow"></span>
+            <label class="small chk" title="도구 호출 줄은 숨기고 안내와 결과만 봐요"><input type="checkbox" id="brief" /> 간단히</label>
+            <button id="copy" class="link" title="진행 기록을 복사해요 (문제 알릴 때)">복사</button>
+            <button id="clear" class="link" title="진행 기록과 이어 하던 대화를 지워요">기록 지우기</button>
+          </div>
         </div>
-        <p class="hint">제출·자기소개서·동의·민감정보는 채우지 않아요. 제출은 항상 직접 하세요.</p>
+        <div id="status" class="card small"></div>
         <form id="questions" class="card" hidden></form>
         <ol id="log"></ol>
-        <div class="row end"><button id="clear" class="link">기록 지우기</button></div>
+        <p class="hint" id="run-hint">제출·자기소개서·동의·민감정보는 채우지 않아요. 제출은 항상 직접 하세요.</p>
+        <button id="to-bottom" class="float" hidden title="맨 아래로">↓ 새 기록</button>
       </section>
 
       <section id="tab-files" hidden>
@@ -70,9 +82,14 @@
       </section>
 
       <section id="tab-profile" hidden>
-        <p class="hint">fill-mcp 프로필(JSON)을 직접 고칩니다. 주민번호·계좌·비밀번호는 저장되지 않아요.</p>
-        <div class="row"><button id="profile-load">불러오기</button><button id="profile-save" class="primary">저장</button><span id="profile-msg" class="small"></span></div>
-        <textarea id="profile" spellcheck="false"></textarea>
+        <p class="hint">지원서에 넣는 값의 출처예요. 편집 화면에서 항목별로 보고 고칠 수 있어요. 주민번호·계좌·비밀번호는 저장되지 않아요.</p>
+        <div class="row"><button id="profile-open" class="primary">프로필 편집 화면 열기</button><button id="profile-load" class="link">새로 고침</button></div>
+        <div id="profile-summary" class="card small">불러오는 중…</div>
+        <details id="profile-raw">
+          <summary class="small">JSON으로 직접 고치기</summary>
+          <div class="row"><button id="profile-save" class="primary">저장</button><span id="profile-msg" class="small"></span></div>
+          <textarea id="profile" spellcheck="false"></textarea>
+        </details>
       </section>
     </main>
     <script type="module" src="./main.ts"></script>

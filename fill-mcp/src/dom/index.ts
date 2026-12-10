@@ -5,6 +5,8 @@ import { scan } from './extract.js';
 import {
   armSearch,
   clearMarks,
+  clearQuery,
+  enterSearch,
   confirmPick,
   dismiss,
   fieldStates,
@@ -19,6 +21,7 @@ import {
 } from './fill.js';
 import { attachFile } from './files.js';
 import { detectLogin, fillLogin } from './login.js';
+import { lookupArm, lookupClose, lookupConfirm, lookupDetail, lookupPick, lookupSearch, lookupState } from './lookup.js';
 import { postcodePick, postcodeSearch, postcodeState } from './postcode.js';
 import { attrOf, clickSelector, focusSel, frameOffset, pressKey, rectOf, setValueSelector, typeText } from './input.js';
 
@@ -30,6 +33,8 @@ const api = {
   inspect,
   markOption,
   armSearch,
+  enterSearch,
+  clearQuery,
   listState,
   confirmPick,
   dismiss,
@@ -51,6 +56,13 @@ const api = {
   postcodeState,
   postcodeSearch,
   postcodePick,
+  lookupArm,
+  lookupState,
+  lookupSearch,
+  lookupPick,
+  lookupConfirm,
+  lookupDetail,
+  lookupClose,
   rectOf,
   focusSel,
   frameOffset,

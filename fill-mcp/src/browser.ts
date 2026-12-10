@@ -142,7 +142,15 @@ export class BrowserManager {
     this.tracked.add(p);
     p.on('dialog', (d) => void this.onDialog(d));
     p.on('close', () => {
-      if (this.current === p) this.current = undefined;
+      if (this.current !== p) return;
+      // 검색 팝업 창이 닫히면 그 창을 연 탭(지원서)으로 돌아간다
+      this.current = undefined;
+      void p
+        .opener()
+        .then((o) => {
+          if (o && !o.isClosed() && !this.current) this.current = o;
+        })
+        .catch(() => {});
     });
     if (makeCurrent) this.current = p;
   }
@@ -187,6 +195,11 @@ export class BrowserManager {
 
   dialogsSince(t: number): DialogRecord[] {
     return this.dialogs.filter((d) => d.at >= t);
+  }
+
+  /** 작업 탭을 바꾼다 (검색 팝업에서 지원서 탭으로 돌아올 때) */
+  setCurrent(p: Page): void {
+    this.current = p;
   }
 
   /** 열린 탭 전부 (주소 검색 팝업 창 찾기 등) */

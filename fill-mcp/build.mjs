@@ -1,5 +1,5 @@
 // esbuild로 서버(dist/index.js)와 페이지 주입 번들(dist/dom.js)을 만든다.
-// --fixtures: 테스트용 MUI 지원서(test/fixtures/mui/bundle.js)도 빌드
+// --fixtures: 테스트용 지원서(test/fixtures/{mui,careerlink,meritz,ark}/bundle.js)도 빌드
 import { build } from 'esbuild';
 
 const common = { bundle: true, logLevel: 'warning', legalComments: 'none' };
@@ -25,7 +25,7 @@ const jobs = [
 ];
 
 if (process.argv.includes('--fixtures')) {
-  for (const app of ['mui', 'careerlink', 'meritz']) {
+  for (const app of ['mui', 'careerlink', 'meritz', 'ark']) {
     jobs.push(
       build({
         ...common,

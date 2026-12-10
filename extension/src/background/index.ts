@@ -9,7 +9,8 @@ import { HOST_NAME, type AttachOutcome, type BridgeRequest, type BridgeTab, type
 import { runLogin, type LoginDetect } from '../shared/login-flow';
 import { AUTO_LOCK_MIN, importKey, type VaultData } from '../shared/vault';
 
-const IGNORED_FRAME = /channel\.io|googletagmanager|doubleclick|recaptcha|facebook\.com|youtube\.com|kakao\.com|wcs\.naver/i;
+// 다음(카카오) 우편번호 검색 프레임(postcode.map.kakao.com)은 주소 검색에 쓰므로 남긴다
+const IGNORED_FRAME = /channel\.io|googletagmanager|doubleclick|recaptcha|facebook\.com|youtube\.com|(?<!postcode\.map\.)kakao\.com|wcs\.naver/i;
 /** LLM이 브리지로 직접 부를 수 없는 dom 함수 (보관함 내용이 들어가는 것) */
 const PRIVATE_FN = new Set(['fillLogin', 'attachFile']);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -19,17 +20,43 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => 
 // ── 상태 (서비스 워커가 다시 떠도 사이드패널이 이어 보도록 session에 둔다) ──
 let state: PanelState = { running: false, events: [], questions: [], host: 'unknown' };
 let workTabId: number | undefined;
+/** 작업 탭이 팝업 창으로 옮겨 가기 전의 탭들 (팝업이 닫히면 가장 최근 것으로 돌아간다) */
+let backTabs: number[] = [];
 let externalHosts: string[] = [];
 const panels = new Set<chrome.runtime.Port>();
 let nativePort: chrome.runtime.Port | undefined;
 
-const restored = chrome.storage.session.get(['panelState', 'workTabId']).then((v) => {
+const restored = chrome.storage.session.get(['panelState', 'workTabId', 'backTabs']).then((v) => {
   if (v.panelState) state = v.panelState as PanelState;
   if (typeof v.workTabId === 'number') workTabId = v.workTabId;
+  if (Array.isArray(v.backTabs)) backTabs = v.backTabs.filter((x): x is number => typeof x === 'number');
 });
 
 function save(): void {
-  void chrome.storage.session.set({ panelState: { ...state, events: state.events.slice(-300) }, workTabId });
+  void chrome.storage.session.set({ panelState: { ...state, events: state.events.slice(-300) }, workTabId, backTabs });
+}
+
+/** 작업 탭을 바꾼다. 돌아올 곳을 기억해 둔다 */
+function setWorkTab(tabId: number, remember = true): void {
+  if (tabId === workTabId) return;
+  if (remember && workTabId !== undefined) backTabs = [...backTabs.filter((t) => t !== workTabId && t !== tabId), workTabId].slice(-5);
+  else backTabs = backTabs.filter((t) => t !== tabId);
+  workTabId = tabId;
+  save();
+}
+
+/** 작업 탭이 닫혔으면 그 전 탭(팝업을 연 지원서 탭)으로 돌아간다 */
+async function fallBack(): Promise<boolean> {
+  while (backTabs.length) {
+    const id = backTabs.pop()!;
+    if (await chrome.tabs.get(id).catch(() => undefined)) {
+      workTabId = id;
+      save();
+      return true;
+    }
+  }
+  save();
+  return false;
 }
 
 function emit(e: PanelEvent): void {
@@ -119,8 +146,30 @@ async function workTab(): Promise<BridgeTab> {
     if (!t?.id) throw coded('작업할 탭이 없어요.', 'no_tab');
     workTabId = t.id;
   }
-  return tabInfo(workTabId);
+  // 검색 팝업 창이 작업 탭이었다가 닫힌 경우: 그 창을 연 탭으로 돌아간다
+  if (!(await chrome.tabs.get(workTabId).catch(() => undefined)) && !(await fallBack())) {
+    throw coded('작업 탭이 닫혔어요. 지원서 탭에서 [채우기]를 다시 눌러 주세요.', 'no_tab');
+  }
+  return tabInfo(workTabId!);
 }
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void restored.then(() => {
+    if (tabId === workTabId) void fallBack();
+    else if (backTabs.includes(tabId)) {
+      backTabs = backTabs.filter((t) => t !== tabId);
+      save();
+    }
+  });
+});
+
+// 가려진 탭에서는 크롬이 페이지 타이머를 1초에 한 번으로 늦춘다 (칸 하나에 1초씩 걸린다).
+// content script가 기다릴 일이 있으면 여기 타이머로 대신 기다린다.
+chrome.runtime.onMessage.addListener((msg: { t?: string; ms?: number } | undefined, _sender, sendResponse) => {
+  if (msg?.t !== 'sleep') return undefined;
+  setTimeout(() => sendResponse(true), Math.max(0, Math.min(Number(msg.ms) || 0, 5000)));
+  return true;
+});
 
 const hostOf = (url = '') => {
   try {
@@ -134,10 +183,8 @@ const hostOf = (url = '') => {
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status !== 'complete' || tab.openerTabId === undefined || tab.openerTabId !== workTabId || tabId === workTabId) return;
   void chrome.tabs.get(workTabId).then((cur) => {
-    if (hostOf(tab.url) && hostOf(tab.url) === hostOf(cur.url)) {
-      workTabId = tabId;
-      save();
-    } else if (hostOf(tab.url)) externalHosts.push(hostOf(tab.url));
+    if (hostOf(tab.url) && hostOf(tab.url) === hostOf(cur.url)) setWorkTab(tabId);
+    else if (hostOf(tab.url)) externalHosts.push(hostOf(tab.url));
   });
 });
 
@@ -343,18 +390,16 @@ async function rpc(req: BridgeRequest): Promise<unknown> {
       if (!req.url) return cur;
       const blank = /^(about:blank|chrome:\/\/newtab)/.test(cur.url);
       const t = blank ? await chrome.tabs.update(cur.tabId, { url: req.url }) : await chrome.tabs.create({ url: req.url, openerTabId: cur.tabId });
-      workTabId = t!.id!;
-      save();
+      setWorkTab(t!.id!);
       await sleep(300);
-      await waitComplete(workTabId, 30000);
-      return tabInfo(workTabId);
+      await waitComplete(t!.id!, 30000);
+      return tabInfo(t!.id!);
     }
     case 'select': {
       const list = (await rpc({ op: 'tabs' })) as BridgeTab[];
       const t = list[req.index];
       if (!t) throw new Error(`${req.index}번 탭이 없어요 (0~${list.length - 1}).`);
-      workTabId = t.tabId;
-      save();
+      setWorkTab(t.tabId);
       await chrome.tabs.update(t.tabId, { active: true });
       return tabInfo(t.tabId);
     }
@@ -362,7 +407,8 @@ async function rpc(req: BridgeRequest): Promise<unknown> {
       return frames(req.tabId);
     case 'call':
       if (PRIVATE_FN.has(req.fn)) throw new Error(`${req.fn}은(는) 직접 부를 수 없어요`);
-      return send(req.tabId, req.frameId, { t: 'clf', fn: req.fn, args: req.args });
+      // 스캔은 칸이 많은 지원서에서 45초를 넘긴다 (fill-mcp의 SCAN_TIMEOUT보다 조금 짧게)
+      return send(req.tabId, req.frameId, { t: 'clf', fn: req.fn, args: req.args }, req.fn === 'scan' ? 140000 : undefined);
     case 'trusted':
       return trusted(req);
     case 'trusted-end':
@@ -390,6 +436,12 @@ async function rpc(req: BridgeRequest): Promise<unknown> {
     case 'popups': {
       const list = await chrome.tabs.query({});
       return list.filter((x) => x.openerTabId === req.tabId && x.id !== req.tabId).map((x) => ({ tabId: x.id!, url: x.url ?? '', title: x.title ?? '' }));
+    }
+    case 'use': {
+      const info = await tabInfo(req.tabId);
+      // 돌아가는 것이라 지금 탭(검색 창)을 "돌아올 곳"으로 남기지 않는다
+      setWorkTab(req.tabId, false);
+      return info;
     }
     case 'files':
       return listFiles();
@@ -428,6 +480,7 @@ async function onPanel(m: PanelMsg): Promise<void> {
       break;
     case 'run': {
       workTabId = m.tabId;
+      backTabs = [];
       externalHosts = [];
       const tab = await tabInfo(m.tabId);
       state.running = true;

@@ -3,13 +3,35 @@ import { addFile, listFiles, removeFile } from '../shared/files-db';
 import type { LogEntry, PanelEvent, PanelMsg, PanelState } from '../shared/panel';
 import type { AskQuestion, HostStatus, ToHost } from '../shared/protocol';
 import { addAccount, AUTO_LOCK_MIN, createVault, exportKey, importKey, unlockVault, type VaultData } from '../shared/vault';
+import { emptyPaths, pathLabel, type Json } from '../profile/model';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const kb = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.ceil(n / 1024)}KB`);
 
 const FILL_PROMPT =
-  '지금 작업 탭의 지원서 기본정보를 내 프로필로 채워 줘. 자기소개서·동의·제출은 건드리지 말고, 프로필에 없는 값은 ask_user로 한 번에 물어봐. 끝나면 확인할 칸과 내가 직접 할 일을 짧게 정리해 줘.';
+  '지금 작업 탭의 지원서 기본정보를 내 프로필로 채워 줘. 학교·전공·자격증·주소처럼 검색 창에서 골라야 하는 칸도 도구(search_pick, search_address)로 직접 골라 넣어 줘. 자기소개서·동의·제출은 건드리지 말고, 필수인데 프로필에 없는 값만 다 채운 뒤에 ask_user로 한 번에 물어봐. 끝나면 확인할 칸과 내가 직접 할 일만 짧게 정리해 줘.';
+
+/** 진행 기록에 보여 줄 도구 이름 */
+const TOOL_LABEL: Record<string, string> = {
+  get_profile: '프로필 읽기',
+  save_profile: '프로필 저장',
+  extract_fields: '칸 살펴보기',
+  fill_fields: '칸 채우기',
+  add_rows: '행 추가',
+  search_pick: '검색해서 고르기',
+  search_address: '주소 검색',
+  click_button: '버튼 누르기',
+  next_step: '다음 단계로',
+  wait_for_user: '기다리는 중',
+  ask_user: '질문',
+  attach_files: '파일 첨부',
+  login: '로그인',
+  snapshot_page: '페이지 저장',
+  browser_open: '페이지 열기',
+  browser_tabs: '탭 확인',
+};
+const toolLabel = (name?: string) => (name ? (TOOL_LABEL[name] ?? name) : '결과');
 
 let state: PanelState = { running: false, events: [], questions: [], host: 'unknown' };
 let port: chrome.runtime.Port;
@@ -25,14 +47,37 @@ const post = (m: PanelMsg) => port.postMessage(m);
 const toHost = (msg: ToHost) => post({ t: 'toHost', msg });
 
 // ── 탭 ──
-for (const b of document.querySelectorAll<HTMLButtonElement>('#tabs button')) {
-  b.addEventListener('click', () => {
-    for (const x of document.querySelectorAll<HTMLButtonElement>('#tabs button')) x.classList.toggle('on', x === b);
-    for (const s of document.querySelectorAll<HTMLElement>('main > section')) s.hidden = s.id !== `tab-${b.dataset.tab}`;
-    if (b.dataset.tab === 'files') void renderFiles();
-    if (b.dataset.tab === 'accounts') void renderVault();
-    if (b.dataset.tab === 'profile' && !$<HTMLTextAreaElement>('profile').value) toHost({ type: 'profile-get' });
-  });
+const TABS = ['run', 'files', 'accounts', 'profile'] as const;
+type TabName = (typeof TABS)[number];
+let currentTab: TabName = 'run';
+
+function showTab(name: TabName, remember = true): void {
+  currentTab = name;
+  for (const x of document.querySelectorAll<HTMLButtonElement>('#tabs button')) x.classList.toggle('on', x.dataset.tab === name);
+  for (const s of document.querySelectorAll<HTMLElement>('main > section')) s.hidden = s.id !== `tab-${name}`;
+  if (name === 'files') void renderFiles();
+  if (name === 'accounts') void renderVault();
+  if (name === 'profile') toHost({ type: 'profile-get' });
+  if (remember) void chrome.storage.local.set({ panelTab: name });
+  window.scrollTo(0, 0);
+}
+
+for (const b of document.querySelectorAll<HTMLButtonElement>('#tabs button')) b.addEventListener('click', () => showTab(b.dataset.tab as TabName));
+// Alt+1~4로 탭 바꾸기
+document.addEventListener('keydown', (ev) => {
+  if (!ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  const t = TABS[Number(ev.key) - 1];
+  if (!t) return;
+  ev.preventDefault();
+  showTab(t);
+});
+// 위쪽 고정 영역 높이 (진행 탭의 실행 줄이 그 아래에 붙는다)
+new ResizeObserver(() => document.documentElement.style.setProperty('--top-h', `${$('top').offsetHeight}px`)).observe($('top'));
+
+function badge(id: string, text: string): void {
+  const b = $(id);
+  b.hidden = !text;
+  b.textContent = text;
 }
 
 // ── 상태 ──
@@ -67,7 +112,11 @@ function renderStatus(s?: HostStatus, down?: string): void {
 // ── 진행 기록 ──
 function logItem(e: LogEntry): HTMLLIElement {
   const li = document.createElement('li');
-  if (e.kind === 'start' || e.kind === 'note') li.textContent = e.text;
+  li.title = new Date(e.at).toLocaleTimeString();
+  if (e.kind === 'start') {
+    li.className = 'start';
+    li.textContent = e.text;
+  } else if (e.kind === 'note') li.textContent = e.text;
   else if (e.kind === 'done') {
     li.className = e.done.isError ? 'done err' : 'done';
     const cost = e.done.costUsd !== undefined ? `\nAPI 환산 $${e.done.costUsd.toFixed(3)} (구독은 따로 청구되지 않고 사용 한도에서 차감돼요)` : '';
@@ -79,10 +128,10 @@ function logItem(e: LogEntry): HTMLLIElement {
     else if (ev.kind === 'text') li.textContent = ev.text;
     else if (ev.kind === 'tool') {
       li.className = 'tool';
-      li.textContent = `▸ ${ev.name} ${ev.summary}`;
+      li.textContent = `▸ ${toolLabel(ev.name)} ${ev.summary}`;
     } else if (ev.kind === 'tool_result') {
       li.className = ev.isError ? 'tool err' : 'tool';
-      li.innerHTML = `<details><summary>${esc(ev.name ?? '결과')} 결과</summary><pre>${esc(ev.text)}</pre></details>`;
+      li.innerHTML = `<details><summary>${esc(toolLabel(ev.name))} 결과${ev.isError ? ' (오류)' : ''}</summary><pre>${esc(ev.text)}</pre></details>`;
     } else if (ev.kind === 'stderr') {
       li.className = 'err';
       li.textContent = ev.text;
@@ -91,15 +140,53 @@ function logItem(e: LogEntry): HTMLLIElement {
   return li;
 }
 
-function renderLog(): void {
-  const ol = $('log');
-  ol.replaceChildren(...state.events.map(logItem));
-  ol.lastElementChild?.scrollIntoView({ block: 'nearest' });
+/** 맨 아래 근처를 보고 있을 때만 새 기록을 따라 내려간다 (위쪽을 읽는 중이면 그대로 둔다) */
+const nearBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 80;
+function toBottom(): void {
+  window.scrollTo(0, document.documentElement.scrollHeight);
+  $('to-bottom').hidden = true;
 }
 
+function appendLog(e: LogEntry): void {
+  const follow = nearBottom();
+  $('log').append(logItem(e));
+  if (currentTab !== 'run') return;
+  if (follow) toBottom();
+  else $('to-bottom').hidden = false;
+}
+
+function renderLog(): void {
+  $('log').replaceChildren(...state.events.map(logItem));
+  if (currentTab === 'run') toBottom();
+  renderLogBar();
+}
+
+const mmss = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+
+function renderLogBar(): void {
+  const n = state.events.length;
+  const tools = state.events.filter((e) => e.kind === 'run' && e.event.kind === 'tool').length;
+  $('log-count').textContent = n ? `기록 ${n}줄${tools ? ` · 도구 ${tools}번` : ''}` : '기록 없음';
+  $<HTMLButtonElement>('clear').disabled = state.running || (!n && !state.sessionId);
+  $<HTMLButtonElement>('copy').disabled = !n;
+  $('run-hint').hidden = n > 0;
+}
+
+let ticker: number | undefined;
 function renderRunning(): void {
-  $<HTMLButtonElement>('fill').disabled = state.running || !(state.status?.claude.loggedIn && state.status.fillMcp.found);
+  const ready = !!(state.status?.claude.loggedIn && state.status.fillMcp.found);
+  const fill = $<HTMLButtonElement>('fill');
+  fill.disabled = state.running || !ready;
+  fill.textContent = state.running ? '채우는 중…' : state.sessionId && state.events.length ? '이 탭 다시 채우기' : '이 탭 채우기';
   $('cancel').hidden = !state.running;
+  $<HTMLSelectElement>('model').disabled = state.running;
+  clearInterval(ticker);
+  const started = [...state.events].reverse().find((e) => e.kind === 'start')?.at;
+  const tick = () => ($('elapsed').textContent = state.running && started ? mmss(Date.now() - started) : '');
+  tick();
+  if (state.running) ticker = window.setInterval(tick, 1000);
+  badge('badge-run', state.questions.length && !state.running ? '?' : state.running ? '…' : '');
+  renderLogBar();
 }
 
 // ── 질문 ──
@@ -107,6 +194,7 @@ function renderQuestions(): void {
   const form = $<HTMLFormElement>('questions');
   const qs = state.questions;
   form.hidden = !qs.length || state.running;
+  badge('badge-run', qs.length && !state.running ? '?' : state.running ? '…' : '');
   if (!qs.length) return;
   form.innerHTML = `<strong>Claude가 물어봐요</strong>${qs
     .map(
@@ -134,14 +222,39 @@ $<HTMLFormElement>('questions').addEventListener('submit', (ev) => {
 async function startRun(prompt: string, resume?: string): Promise<void> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) return;
-  post({ t: 'run', tabId: tab.id, prompt, resume, model: $<HTMLSelectElement>('model').value || undefined });
+  const model = $<HTMLSelectElement>('model').value;
+  post({ t: 'run', tabId: tab.id, prompt, resume, model: model && model !== 'cli' ? model : undefined });
+  showTab('run', false);
 }
 
 $('fill').addEventListener('click', () => void startRun(FILL_PROMPT));
 $('cancel').addEventListener('click', () => post({ t: 'cancel' }));
 $('clear').addEventListener('click', () => post({ t: 'clear' }));
+$('to-bottom').addEventListener('click', toBottom);
+window.addEventListener('scroll', () => {
+  if (nearBottom()) $('to-bottom').hidden = true;
+});
+$('copy').addEventListener('click', async () => {
+  const text = Array.from($('log').children)
+    .map((li) => (li.querySelector('pre') ? `${li.querySelector('summary')?.textContent ?? ''}\n${li.querySelector('pre')!.textContent ?? ''}` : (li.textContent ?? '')))
+    .join('\n');
+  await navigator.clipboard.writeText(text).catch(() => {});
+  $('copy').textContent = '복사됨';
+  setTimeout(() => ($('copy').textContent = '복사'), 1200);
+});
+$<HTMLInputElement>('brief').addEventListener('change', (e) => {
+  const on = (e.target as HTMLInputElement).checked;
+  $('log').classList.toggle('brief', on);
+  void chrome.storage.local.set({ brief: on });
+});
 $<HTMLSelectElement>('model').addEventListener('change', (e) => void chrome.storage.local.set({ model: (e.target as HTMLSelectElement).value }));
-void chrome.storage.local.get('model').then((v) => ($<HTMLSelectElement>('model').value = (v.model as string) ?? ''));
+// 예전의 "기본 모델"(빈 값)은 Sonnet으로: 지원서 채우기에는 충분하고 훨씬 빠르다
+void chrome.storage.local.get(['model', 'brief', 'panelTab']).then((v) => {
+  $<HTMLSelectElement>('model').value = (v.model as string) || 'sonnet';
+  $<HTMLInputElement>('brief').checked = !!v.brief;
+  $('log').classList.toggle('brief', !!v.brief);
+  if (TABS.includes(v.panelTab as TabName) && v.panelTab !== 'run') showTab(v.panelTab as TabName, false);
+});
 
 function onEvent(e: PanelEvent): void {
   switch (e.t) {
@@ -159,8 +272,7 @@ function onEvent(e: PanelEvent): void {
       if (e.event.kind === 'done') state.running = false;
       if (e.event.kind === 'run' && e.event.event.kind === 'init') state.sessionId = e.event.event.sessionId;
       if (e.event.kind === 'done' && e.event.done.sessionId) state.sessionId = e.event.done.sessionId;
-      $('log').append(logItem(e.event));
-      $('log').lastElementChild?.scrollIntoView({ block: 'nearest' });
+      appendLog(e.event);
       renderRunning();
       renderQuestions();
       break;
@@ -173,6 +285,8 @@ function onEvent(e: PanelEvent): void {
     case 'ask':
       state.questions = e.questions;
       renderQuestions();
+      // 답을 기다리는 질문이 오면 진행 탭으로 데려온다
+      if (e.questions.length) showTab('run', false);
       break;
     case 'host-down':
       state.host = 'down';
@@ -185,10 +299,13 @@ function onEvent(e: PanelEvent): void {
       const m = e.msg;
       if (m.type === 'profile') {
         $<HTMLTextAreaElement>('profile').value = JSON.stringify(m.profile, null, 2);
-        $('profile-msg').textContent = m.error ? `읽기 오류: ${m.error}` : m.path;
-      } else if (m.type === 'profile-saved') $('profile-msg').textContent = m.ok ? '저장했어요' : `저장 안 됨: ${m.error}`;
-      else if (m.type === 'login-output') $('status').append(document.createTextNode(m.text));
-      else if (m.type === 'error') $('log').append(logItem({ kind: 'note', text: `⚠ ${m.message}`, at: Date.now() }));
+        $('profile-msg').textContent = m.error ? `읽기 오류: ${m.error}` : '';
+        renderProfileSummary(m.profile as Json, m.path, m.error);
+      } else if (m.type === 'profile-saved') {
+        $('profile-msg').textContent = m.ok ? '저장했어요' : `저장 안 됨: ${m.error}`;
+        if (m.ok && currentTab === 'profile') toHost({ type: 'profile-get' });
+      } else if (m.type === 'login-output') $('status').append(document.createTextNode(m.text));
+      else if (m.type === 'error') appendLog({ kind: 'note', text: `⚠ ${m.message}`, at: Date.now() });
       break;
     }
   }
@@ -206,6 +323,7 @@ async function renderFiles(): Promise<void> {
         )
         .join('')
     : '<li class="small">보관한 파일이 없어요.</li>';
+  badge('badge-files', list.length ? String(list.length) : '');
   for (const b of ul.querySelectorAll<HTMLButtonElement>('[data-del]')) {
     b.addEventListener('click', async () => {
       if (!confirm('이 파일을 보관함에서 지울까요?')) return;
@@ -323,6 +441,37 @@ async function renderVault(): Promise<void> {
 }
 
 // ── 프로필 ──
+/** 프로필 탭: 섹션별 개수와 비어 있는 항목 (자세히 보고 고치는 것은 편집 화면에서) */
+function renderProfileSummary(profile: Json, path: string, error?: string): void {
+  const box = $('profile-summary');
+  if (error || !profile || typeof profile !== 'object' || Array.isArray(profile)) {
+    box.textContent = error ? `프로필을 읽지 못했어요: ${error}` : '프로필이 비어 있어요.';
+    return;
+  }
+  const empties = emptyPaths(profile).map(pathLabel);
+  const parts = Object.entries(profile)
+    .filter(([k]) => !k.startsWith('_'))
+    .map(([k, v]) => (Array.isArray(v) ? `${k} ${v.length}` : k));
+  badge('badge-profile', empties.length ? String(empties.length) : '');
+  box.innerHTML = `<div>${esc(parts.join(' · ')) || '내용 없음'}</div>${
+    empties.length
+      ? `<div class="warn" style="margin-top:6px">비어 있는 항목 ${empties.length}개</div><ul>${empties
+          .slice(0, 12)
+          .map((p) => `<li>${esc(p)}</li>`)
+          .join('')}${empties.length > 12 ? `<li>… 외 ${empties.length - 12}개</li>` : ''}</ul>`
+      : '<div style="margin-top:6px">비어 있는 항목이 없어요.</div>'
+  }<div style="margin-top:6px;word-break:break-all">${esc(path)}</div>`;
+}
+
+$('profile-open').addEventListener('click', async () => {
+  // 이미 열려 있으면 그 탭으로 간다
+  const url = chrome.runtime.getURL('src/profile/index.html');
+  const [open] = await chrome.tabs.query({ url });
+  if (open?.id) {
+    await chrome.tabs.update(open.id, { active: true });
+    if (open.windowId !== undefined) await chrome.windows.update(open.windowId, { focused: true });
+  } else await chrome.tabs.create({ url });
+});
 $('profile-load').addEventListener('click', () => toHost({ type: 'profile-get' }));
 $('profile-save').addEventListener('click', () => {
   try {

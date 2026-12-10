@@ -7,6 +7,7 @@ import { BridgeClient } from './bridge.js';
 import { loadConfig } from './config.js';
 import { PlaywrightDriver, type Driver } from './driver.js';
 import { ExtensionDriver, ExtHost } from './ext-host.js';
+import { FailLog } from './faillog.js';
 import { DiskFiles } from './files.js';
 import { ProfileStore } from './profile.js';
 import { createServer } from './server.js';
@@ -48,7 +49,8 @@ if (bridgeUrl) {
   driver = new PlaywrightDriver(pw, config.domBundlePath, adapters, new DiskFiles(config.filesDir));
 }
 const profile = new ProfileStore(config.profilePath, config.examplePath);
-const server = createServer({ driver, browser, profile, snapshotDir: config.snapshotDir, ext });
+const failLog = new FailLog({ dir: config.logDir, url: () => driver.currentUrl(), snapshot: () => driver.snapshot(config.snapshotDir) });
+const server = createServer({ driver, browser, profile, snapshotDir: config.snapshotDir, ext, failLog });
 
 let closing = false;
 async function shutdown(): Promise<void> {

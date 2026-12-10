@@ -25,12 +25,19 @@ function run(command: string, args: string[], timeoutMs = 10000): Promise<{ code
   });
 }
 
-/** claude.cmd(npm 설치)는 셸 없이 못 띄우니 안의 cli.js를 node로 띄운다 (프롬프트를 셸에 넘기지 않으려고) */
+/**
+ * npm 설치의 shim(claude.cmd, 윈도우에서 확장자 없는 sh 스크립트)은 셸 없이 못 띄우니
+ * 패키지 안의 실행 파일을 직접 띄운다 (프롬프트를 셸에 넘기지 않으려고).
+ * 옛 패키지는 cli.js(node로 실행), 새 패키지는 bin/claude.exe(네이티브)가 들어 있다.
+ */
 function toCli(p: string): Cli | undefined {
   if (/\.(m?js)$/i.test(p)) return { command: process.execPath, prefix: [p], path: p };
-  if (/\.(cmd|bat)$/i.test(p)) {
-    const js = path.join(path.dirname(p), 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
-    return existsSync(js) ? { command: process.execPath, prefix: [js], path: p } : undefined;
+  if (/\.(cmd|bat)$/i.test(p) || (process.platform === 'win32' && !path.extname(p))) {
+    const pkg = path.join(path.dirname(p), 'node_modules', '@anthropic-ai', 'claude-code');
+    const js = path.join(pkg, 'cli.js');
+    if (existsSync(js)) return { command: process.execPath, prefix: [js], path: p };
+    const exe = path.join(pkg, 'bin', 'claude.exe');
+    return existsSync(exe) ? { command: exe, prefix: [], path: p } : undefined;
   }
   return { command: p, prefix: [], path: p };
 }
@@ -120,7 +127,10 @@ export function login(cli: Cli, onOutput: (s: string) => void): Promise<boolean>
 export const SYSTEM_PROMPT = `너는 CareerLog 크롬 확장의 지원서 자동 입력 에이전트다. 사용자는 크롬 사이드패널에서 진행 상황을 본다.
 - 도구는 careerlog-fill MCP만 쓴다. 작업 탭은 사용자가 [채우기]를 누른 탭이다 (browser_open은 필요할 때만).
 - 사용자에게 물을 것(프로필에 없는 값, 고를 것)은 모아서 ask_user 한 번으로 올리고, 그 뒤 도구를 더 부르지 말고 턴을 끝낸다. 답은 다음 메시지로 온다.
-- 진행 중에 대화로 묻지 않는다 (사용자는 답할 창이 없다). 끝나면 짧게 정리한다: 채운 것, 확인할 칸, 뺀 항목, 사용자가 직접 할 일.
+- 진행 중에 대화로 묻지 않는다 (사용자는 답할 창이 없다). 도구를 부르기 전후에 설명을 늘어놓지 않는다 (진행 상황은 패널에 따로 보인다).
+- 왕복을 줄인다: 서로 기다릴 필요가 없는 도구(get_profile + extract_fields, fill_fields + search_pick + search_address)는 한 번에 같이 부른다.
+- 검색 창에서 골라야 하는 칸(학교·전공·자격증·회사·주소)은 사용자에게 넘기지 말고 search_pick / search_address로 직접 고른다 (search_address에는 상세주소도 detail로 같이 준다). 도구가 실패했을 때만 사용자에게 맡긴다.
+- 끝나면 10줄 안으로 정리한다: 확인할 칸, 뺀 항목, 사용자가 직접 할 일. 잘 들어간 칸을 하나하나 나열하지 않는다.
 - 로그인 화면이면 login 도구를 한 번 쓴다 (계정 보관함에 있을 때만 된다). CAPTCHA·2단계 인증·본인인증이 나오면 멈추고 사용자에게 맡긴다.`;
 
 export interface RunArgs {
@@ -160,8 +170,17 @@ const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : 
 function toolSummary(name: string, input: Record<string, unknown>): string {
   const arr = (k: string) => (Array.isArray(input[k]) ? (input[k] as unknown[]).length : 0);
   switch (name) {
-    case 'fill_fields':
-      return `${arr('fields')}칸${input.then_click ? ` + ${String(input.then_click)} 누름` : ''}`;
+    case 'fill_fields': {
+      const values = input.values && typeof input.values === 'object' ? Object.keys(input.values).length : 0;
+      return `${arr('fields') + values}칸${input.then_click ? ` + ${String(input.then_click)} 누름` : ''}`;
+    }
+    case 'search_pick':
+      return short((Array.isArray(input.items) ? (input.items as { query?: unknown }[]) : []).map((i) => String(i.query ?? '')).join(', '), 80);
+    case 'search_address':
+      return short(String(input.query ?? ''), 60);
+    case 'get_profile':
+    case 'extract_fields':
+      return input.changed_only ? '(바뀐 것만)' : '';
     case 'add_rows':
       return `${arr('rows')}행 (${String(input.add ?? '')})`;
     case 'ask_user':

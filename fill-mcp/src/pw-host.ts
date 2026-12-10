@@ -6,7 +6,8 @@ import type { Frame, Page } from 'playwright-core';
 import type { BrowserManager } from './browser.js';
 import { withTimeout, type ApiName, type BrowserHost, type DialogRecord, type FrameRef, type KeyAction, type PageRef } from './transport.js';
 
-const IGNORED_FRAME = /channel\.io|googletagmanager|doubleclick|recaptcha|facebook\.com|youtube\.com|kakao\.com|wcs\.naver/i;
+// 우편번호 검색(postcode.map.kakao.com)은 주소를 넣을 때 써야 하니 빼지 않는다
+const IGNORED_FRAME = /channel\.io|googletagmanager|doubleclick|recaptcha|facebook\.com|youtube\.com|(?<!postcode\.map\.)kakao\.com|wcs\.naver/i;
 const CALL_TIMEOUT = 45000;
 const KEYS: Record<KeyAction, string> = { selectAll: 'ControlOrMeta+A', backspace: 'Backspace', tab: 'Tab' };
 
@@ -208,5 +209,9 @@ export class PlaywrightHost implements BrowserHost {
   async popups(): Promise<PageRef[]> {
     const current = await this.browser.page();
     return (await this.browser.allPages()).filter((p) => p !== current).map((p) => this.wrap(p));
+  }
+
+  async use(page: PageRef): Promise<void> {
+    if (page instanceof PwPage && !page.page.isClosed()) this.browser.setCurrent(page.page);
   }
 }

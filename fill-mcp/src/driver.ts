@@ -14,6 +14,8 @@ import { labelSynonyms, sameValue } from './dom/synonyms.js';
 import type { ActionButton, ButtonInfo, Field, FieldKind, FieldState, FillOutcome, FillRequest, ModalState, PageScan } from './dom/types.js';
 import { fileForLabel, pickFile, type FileSource } from './files.js';
 import type { LoginDetect } from './dom/login.js';
+import type { LookupMode, LookupState } from './dom/lookup.js';
+import { addressVariants, chooseResult, queryVariants } from './match.js';
 import type { PostcodeState } from './dom/postcode.js';
 import { PlaywrightHost } from './pw-host.js';
 import { sel, type BrowserHost, type DialogRecord, type FrameRef, type PageRef } from './transport.js';
@@ -48,6 +50,56 @@ export interface AddressResult {
   newFields: Field[];
   changedFields: ChangedField[];
   dialogs: DialogRecord[];
+}
+
+/** search_pick 한 건: 검색 팝업을 열고(open), 검색하고(query), 맞는 줄(pick, 없으면 query)을 고른다 */
+export interface LookupItem {
+  /** 검색 화면을 여는 버튼 키, 또는 검색 팝업으로 넣는 칸의 키. 이미 열려 있으면 생략 */
+  open?: string;
+  query: string;
+  pick?: string;
+  /** 주소 검색: 검색어를 주소식으로 줄인다 */
+  address?: boolean;
+  /** 검색 창 안에 상세주소 칸이 있는 주소 검색에서 넣을 상세주소 */
+  detail?: string;
+}
+
+export interface LookupResult {
+  query: string;
+  open?: string;
+  ok: boolean;
+  /** 고른 줄 */
+  picked?: string;
+  /** 검색어를 줄여서 찾았으면 실제로 결과가 나온 검색어 */
+  usedQuery?: string;
+  /** 하나로 정하지 못했을 때 후보 줄 (pick으로 다시 부른다) */
+  results?: string[];
+  total?: number;
+  message?: string;
+  changedFields: ChangedField[];
+  dialogs: DialogRecord[];
+}
+
+/** 검색 화면이 뜬 곳 */
+interface Surface {
+  page: PageRef;
+  frame: FrameRef;
+  mode: LookupMode;
+}
+
+const lookupSig = (st: LookupState) => `${st.results.join('|')}#${st.total}#${st.notice ?? ''}`;
+
+/** 같은 사이트인지 볼 때 쓰는 이름: 하위 도메인은 뗀다 (apply.example.co.kr → example.co.kr) */
+function siteOf(url: string): string {
+  try {
+    const h = new URL(url).hostname;
+    return h
+      .split('.')
+      .slice(/\.(co|or|ne|go|ac|re|pe)\.[a-z]{2}$/.test(h) ? -3 : -2)
+      .join('.');
+  } catch {
+    return '';
+  }
 }
 
 /** 외부 연동으로만 넣는 항목 (YBM 토익 성적 불러오기, OPIc 성적 인증 등): 자동으로 하지 않고 사용자에게 안내한다 */
@@ -177,10 +229,14 @@ export interface Driver {
   nextStep(key?: string): Promise<NavResult>;
   waitForUser(opts: { reason: string; keys?: string[]; timeoutSec?: number }): Promise<WaitResult>;
   /** 주소 검색 팝업(다음 우편번호)으로 주소 넣기. open: 팝업을 여는 버튼 키(이미 열려 있으면 생략) */
-  searchAddress(opts: { query: string; pick?: string; open?: string }): Promise<AddressResult>;
+  searchAddress(opts: { query: string; pick?: string; open?: string; detail?: string }): Promise<AddressResult>;
+  /** 검색 팝업(학교·전공·자격증 등)에서 검색해 맞는 줄을 골라 넣기. 여러 건을 차례로 한다 */
+  searchPick(items: LookupItem[]): Promise<LookupResult[]>;
   /** 보관함 파일을 업로드 칸에 첨부. file은 보관함 id·종류·이름 */
   attach(items: { key: string; file: string }[]): Promise<{ results: AttachItemResult[]; files: VaultFile[] }>;
   snapshot(dir: string): Promise<string[]>;
+  /** 지금 작업 탭 주소 (기록용) */
+  currentUrl(): Promise<string | undefined>;
 }
 
 const KEYBOARD_KINDS = new Set<FieldKind>(['text', 'textarea', 'number', 'email', 'tel', 'date', 'month', 'listbox', 'combobox']);
@@ -272,6 +328,23 @@ export class DomDriver implements Driver {
     protected readonly files?: FileSource,
   ) {}
 
+  // ---------- 한 번에 하나씩 ----------
+
+  private queue: Promise<unknown> = Promise.resolve();
+
+  /**
+   * 도구 호출을 한 줄로 세운다. LLM이 fill_fields와 search_address를 한 번에 같이 부르면
+   * 두 동작이 같은 페이지에서 섞여서(입력 도중 팝업이 뜨고 작업 탭이 바뀜) 서로를 망친다.
+   */
+  private run<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(
+      () => this.host.agent(fn),
+      () => this.host.agent(fn),
+    );
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
   // ---------- 프레임과 키 ----------
 
   private prefix(f: FrameRef): string {
@@ -347,7 +420,7 @@ export class DomDriver implements Driver {
   }
 
   async scan(opts: { changedOnly?: boolean } = {}): Promise<ScanResult> {
-    return this.host.agent(async () => {
+    return this.run(async () => {
       const page = await this.host.page();
       if (this.last?.page !== page) this.last = undefined;
       const prev = this.lastExtract?.page === page ? this.lastExtract.scan : undefined;
@@ -516,7 +589,7 @@ export class DomDriver implements Driver {
   }
 
   async fill(reqs: DriverFillRequest[], thenClick?: string): Promise<FillResult> {
-    return this.host.agent(async () => {
+    return this.run(async () => {
       const started = Date.now();
       const page = await this.host.page();
       const before = await this.knownKeys(page);
@@ -624,8 +697,8 @@ export class DomDriver implements Driver {
     const target = sel.key(req.key);
     const kind = (await frame.attr(target, 'data-clf-kind')) as FieldKind | null;
     if (!kind) return { key: req.key, status: 'not_found', message: '칸을 찾지 못함 — extract_fields를 다시 호출하세요' };
-    // 라디오/체크박스/토글/네이티브 select는 DOM 방식이 가장 정확하다
-    if (!KEYBOARD_KINDS.has(kind)) return (await frame.call<FillOutcome[]>('fill', [req]))[0];
+    // 라디오/체크박스/토글/네이티브 select는 DOM 방식이 가장 정확하다. 달력 칸(Ark UI)은 글자를 쳐도 확정되지 않아 달력으로만 넣는다
+    if (!KEYBOARD_KINDS.has(kind) || (await frame.attr(target, 'data-scope')) === 'date-picker') return (await frame.call<FillOutcome[]>('fill', [req]))[0];
     const conf = req.confidence ?? 'high';
     try {
       if (kind === 'listbox' || kind === 'combobox') {
@@ -679,7 +752,13 @@ export class DomDriver implements Driver {
     if (typeFirst) {
       await frame.fill(target, '');
       await frame.type(target, req.query ?? req.value, 40);
-      await this.awaitResults(frame, req.key, armed.sig);
+      // "Enter로 검색" 칸이면 바로 Enter, 아니면 목록이 안 떴을 때 type=search 칸만 Enter를 눌러 본다
+      if (await frame.call<boolean>('enterSearch', req.key, false).catch(() => false)) await this.awaitResults(frame, req.key, armed.sig);
+      else {
+        await this.awaitResults(frame, req.key, armed.sig);
+        const now = await frame.call<{ count: number }>('listState', req.key).catch(() => ({ count: 0 }));
+        if (!now.count && (await frame.call<boolean>('enterSearch', req.key, true).catch(() => false))) await this.awaitResults(frame, req.key, armed.sig);
+      }
     } else {
       await new Promise((r) => setTimeout(r, 300));
     }
@@ -693,6 +772,7 @@ export class DomDriver implements Driver {
     }
     if (!picked.text) {
       await frame.call('dismiss', req.key);
+      if (typeFirst) await frame.call('clearQuery', req.key).catch(() => {});
       const list = (picked.options ?? []).slice(0, 30).join(', ');
       return {
         key: req.key,
@@ -732,7 +812,7 @@ export class DomDriver implements Driver {
   }
 
   async click(key: string, times = 1): Promise<ClickResult> {
-    return this.host.agent(async () => {
+    return this.run(async () => {
       const started = Date.now();
       const page = await this.host.page();
       const before = await this.knownKeys(page);
@@ -755,7 +835,7 @@ export class DomDriver implements Driver {
           ok: true,
           text,
           clicks,
-          message: '새 탭/창이 열려서 그쪽으로 전환했어요 — extract_fields로 확인하세요',
+          message: '새 탭/창이 열려서 그쪽으로 전환했어요 — 검색 창이면 search_pick(open 없이 query·pick)으로 고르고, 아니면 extract_fields로 확인하세요',
           newFields: [],
           newButtons: [],
           changedFields: [],
@@ -837,7 +917,7 @@ export class DomDriver implements Driver {
    * 추가 버튼이 아무 반응이 없거나 비활성이면 최대 개수에 이른 것으로 본다.
    */
   async addRows(addKey: string, rows: RowSpec[]): Promise<AddRowsResult> {
-    return this.host.agent(async () => {
+    return this.run(async () => {
       const started = Date.now();
       const page = await this.host.page();
       const out: AddRowsResult = { requested: rows.length, rows: [], notices: [], dialogs: [] };
@@ -1023,6 +1103,247 @@ export class DomDriver implements Driver {
     return form;
   }
 
+  // ---------- 검색 팝업 (학교·전공·자격증 등) ----------
+
+  /** 후보가 여러 개라 열어 둔 검색 화면: 다음 호출(pick을 준 재시도)이 이어서 쓴다 */
+  private pendingLookup?: { origin: PageRef; open?: string; surface: Surface };
+
+  /**
+   * 검색 화면 찾기: 새로 열린 창(같은 사이트만) → 페이지 안에 새로 나타난 레이어·iframe → 열려 있는 모달.
+   * armed: 열기 전에 lookupArm을 불러 뒀는지 (아니면 aria 모달만 본다)
+   */
+  private async findSurface(origin: PageRef, known: Map<PageRef, string>, armed: boolean): Promise<{ surface?: Surface; external?: string }> {
+    const active = await this.host.page().catch(() => origin);
+    // 전부터 열려 있던 창은 뺀다. 같은 이름으로 다시 열어 주소가 바뀐 창(window.open 재사용)은 새 창으로 본다
+    const extra = ((await this.host.popups?.().catch(() => [])) ?? []).filter((p) => known.get(p) !== p.url());
+    const wins = [...new Set([...(active !== origin ? [active] : []), ...extra])].filter((p) => p !== origin && !p.closed());
+    let external: string | undefined;
+    for (const p of wins) {
+      if (siteOf(p.url()) !== siteOf(origin.url())) {
+        if (/^https?:/.test(p.url())) external = p.url();
+        continue;
+      }
+      for (const f of await p.frames().catch(() => [] as FrameRef[])) {
+        const st = await f.call<LookupState>('lookupState', 'window').catch(() => undefined);
+        if (st?.found) return { surface: { page: p, frame: f, mode: 'window' } };
+      }
+    }
+    const mode: LookupMode = armed ? 'new' : 'modal';
+    for (const f of await origin.frames().catch(() => [] as FrameRef[])) {
+      const st = await f.call<LookupState>('lookupState', mode).catch(() => undefined);
+      if (st?.found) return { surface: { page: origin, frame: f, mode } };
+    }
+    return { external };
+  }
+
+  /** 검색 화면을 여는 것: 버튼 키면 그 버튼, 칸 키면 그 칸에 짝지어진 검색 버튼(없으면 칸 자체)을 누른다 */
+  private async openLookup(page: PageRef, known: LastScan, key: string): Promise<{ ok: true } | { ok: false; message: string }> {
+    const field = known.scan.fields.find((f) => f.key === key);
+    const target = field?.lookup ?? key;
+    if (!field || target !== key) {
+      const r = await this.safeClick(page, target);
+      return r.ok ? { ok: true } : { ok: false, message: r.message };
+    }
+    if (field.manual !== 'readonly' && field.manual !== 'popup' && field.manual !== 'address') {
+      return { ok: false, message: `"${field.label}"은(는) 검색 팝업으로 넣는 칸이 아니에요 — fill_fields로 넣으세요.` };
+    }
+    const loc = this.resolve(page, key);
+    if (!loc) return { ok: false, message: '프레임이 바뀌었어요 — extract_fields를 다시 호출하세요' };
+    try {
+      await loc.frame.click(sel.key(loc.local), 5000);
+    } catch {
+      await loc.frame.call('clickSelector', sel.key(loc.local)).catch(() => {});
+    }
+    return { ok: true };
+  }
+
+  /** 지금 열려 있는 다른 창과 그 주소 (검색 창이 새로 떴는지 가릴 때 쓴다) */
+  private async knownPopups(): Promise<Map<PageRef, string>> {
+    const list = (await this.host.popups?.().catch(() => [])) ?? [];
+    return new Map(list.map((p) => [p, p.url()]));
+  }
+
+  /** 쓰다 만 검색 화면을 닫는다 (다른 검색을 시작하기 전에: 같은 이름의 창을 다시 쓰는 사이트가 많다) */
+  private async closeSurface(s: Surface): Promise<void> {
+    if (s.page.closed()) return;
+    await s.frame.call('lookupClose', s.mode).catch(() => {});
+    await this.awaitLookupClosed(s, 1500).catch(() => {});
+  }
+
+  /** 검색 결과가 바뀌고 멈출 때까지 (또는 같은 결과·"없음" 그대로일 때까지) 기다린다 */
+  private async awaitLookup(s: Surface, beforeSig: string, prev: LookupState): Promise<LookupState> {
+    let last = prev;
+    let lastSig = '';
+    const start = Date.now();
+    while (Date.now() - start < 5000) {
+      await s.page.wait(200);
+      // 폼 제출로 창이 다시 로드되는 동안에는 응답이 없다
+      const st = await s.frame.call<LookupState>('lookupState', s.mode).catch(() => undefined);
+      if (!st) continue;
+      const g = lookupSig(st);
+      if (g === lastSig && (g !== beforeSig || st.fresh)) return st;
+      if (g === beforeSig && (st.notice || st.results.length) && Date.now() - start > 1500) return st;
+      lastSig = g;
+      last = st;
+    }
+    return last;
+  }
+
+  /** 검색 화면이 닫힐 때까지 기다린다. 닫혔으면 undefined, 아직 열려 있으면 그 상태 */
+  private async awaitLookupClosed(s: Surface, timeout: number): Promise<LookupState | undefined> {
+    const end = Date.now() + timeout;
+    for (;;) {
+      const st = s.page.closed() ? undefined : await s.frame.call<LookupState>('lookupState', s.mode).catch(() => undefined);
+      if (!st?.found) return undefined;
+      if (Date.now() > end) return st;
+      await s.page.wait(150);
+    }
+  }
+
+  /** 열려 있는 검색 화면에서: 검색(결과가 없으면 검색어를 줄여 다시) → 맞는 줄 고르기 → 닫힘 확인 → 지원서 탭으로 돌아와 바뀐 칸 읽기 */
+  private async runLookup(origin: PageRef, before: LastScan, s: Surface, it: LookupItem, started: number): Promise<LookupResult> {
+    const finish = async (r: Pick<LookupResult, 'ok'> & Partial<LookupResult>): Promise<LookupResult> => {
+      await this.host.use?.(origin).catch(() => {});
+      const diff = origin.closed() ? undefined : await this.diffAfter(origin, before, false).catch(() => undefined);
+      return { query: it.query, open: it.open, changedFields: diff?.changed ?? [], dialogs: await this.host.dialogsSince(started), ...r };
+    };
+    const keepOpen = () => {
+      this.pendingLookup = { origin, open: it.open, surface: s };
+    };
+    let st = (await s.frame.call<LookupState>('lookupState', s.mode).catch(() => undefined)) ?? { found: false, title: '', hasInput: false, results: [], total: 0 };
+    const tried: string[] = [];
+    let used: string | undefined;
+    if (st.hasInput) {
+      for (const q of it.address ? addressVariants(it.query) : queryVariants(it.query)) {
+        tried.push(q);
+        const sigBefore = lookupSig(st);
+        if (!(await s.frame.call<boolean>('lookupSearch', s.mode, q).catch(() => false))) break;
+        st = await this.awaitLookup(s, sigBefore, st);
+        if (st.results.length) {
+          used = q;
+          break;
+        }
+      }
+    }
+    const usedQuery = used && used !== it.query ? used : undefined;
+    if (!st.results.length) {
+      keepOpen();
+      return finish({
+        ok: false,
+        message: `${tried.map((q) => `"${q}"`).join(', ') || `"${it.query}"`}(으)로 검색했지만 결과가 없어요${st.notice ? ` (${st.notice})` : ''}. 더 짧은 이름이나 다른 이름으로 다시 부르세요 (검색 화면은 열어 뒀어요). 그래도 없으면 사용자에게 알리세요.`,
+      });
+    }
+    const wanted = it.pick ?? it.query;
+    const choice = chooseResult(st.results, wanted, it.pick ? [it.query] : []);
+    if (!('index' in choice)) {
+      keepOpen();
+      const list = 'ambiguous' in choice ? choice.ambiguous.map((i) => st.results[i]) : st.results.slice(0, 25);
+      return finish({
+        ok: false,
+        results: list,
+        total: st.total,
+        usedQuery,
+        message: `결과 ${st.total}개 중 "${wanted}"에 맞는 줄을 하나로 정하지 못했어요. 아래에서 프로필에 맞는 줄의 글자를 pick으로 주고 다시 부르세요 (검색 화면은 열어 뒀어요). 맞는 줄이 없으면 사용자에게 알리세요.`,
+      });
+    }
+    const text = st.results[choice.index];
+    await s.frame.call('lookupPick', s.mode, choice.index, text).catch(() => undefined);
+    let open = await this.awaitLookupClosed(s, 3000);
+    if (open?.confirm) {
+      await s.frame.call('lookupConfirm', s.mode).catch(() => undefined);
+      open = await this.awaitLookupClosed(s, 3000);
+    }
+    // 고른 뒤 검색 창 안의 상세주소 칸을 채우고 [저장]을 눌러야 닫히는 주소 창 (하나금융TI 등)
+    if (open && it.address) {
+      const d = await s.frame.call<'filled' | 'need' | 'none'>('lookupDetail', s.mode, it.detail ?? '').catch(() => 'none' as const);
+      if (d === 'need') {
+        keepOpen();
+        return finish({
+          ok: false,
+          picked: text,
+          usedQuery,
+          message: `"${text}"을(를) 골랐어요. 이 검색 창 안에 상세주소 칸이 있어서 그걸 채워야 [저장]이 눌려요 — 같은 search_address를 detail(상세주소)과 함께 다시 부르세요.`,
+        });
+      }
+      if (d === 'filled') {
+        // 사이트가 상세주소를 확인한 뒤에야 [저장]을 켠다 (1초 간격 검사 등)
+        for (let i = 0; i < 12; i++) {
+          await s.page.wait(250);
+          if (await s.frame.call<boolean>('lookupConfirm', s.mode, true).catch(() => false)) break;
+        }
+        open = await this.awaitLookupClosed(s, 3000);
+      }
+    }
+    if (origin.closed()) {
+      // 검색 창 자체가 작업 탭이었다: 닫히면서 그 창을 연 지원서 탭으로 돌아간다
+      this.last = undefined;
+      return { query: it.query, open: it.open, ok: true, picked: text, usedQuery, changedFields: [], dialogs: [], message: '검색 창이 닫혔어요. extract_fields로 지원서 탭을 확인하세요.' };
+    }
+    const r = await finish({ ok: true, picked: text, usedQuery });
+    if (!open) return r;
+    if (r.changedFields.length) return { ...r, message: '값은 들어갔지만 검색 화면이 아직 열려 있어요 — 화면을 가리면 사용자에게 닫아 달라고 하세요.' };
+    keepOpen();
+    return { ...r, ok: false, message: `"${text}" 줄을 눌렀지만 검색 화면이 닫히지 않았고 지원서 칸도 바뀌지 않았어요. 사용자에게 직접 골라 달라고 하세요 (wait_for_user).` };
+  }
+
+  private async lookupOne(it: LookupItem): Promise<LookupResult> {
+    const started = Date.now();
+    let origin = await this.host.page();
+    let surface: Surface | undefined;
+    const pend = this.pendingLookup;
+    this.pendingLookup = undefined;
+    if (pend && !pend.origin.closed() && (!it.open || it.open === pend.open)) {
+      const st = await pend.surface.frame.call<LookupState>('lookupState', pend.surface.mode).catch(() => undefined);
+      if (st?.found) {
+        origin = pend.origin;
+        surface = pend.surface;
+        await this.host.use?.(origin).catch(() => {});
+      }
+    } else if (pend) await this.closeSurface(pend.surface);
+    const before = await this.knownKeys(origin);
+    const fail = async (message: string): Promise<LookupResult> => {
+      await this.host.use?.(origin).catch(() => {});
+      return { query: it.query, open: it.open, ok: false, message, changedFields: [], dialogs: await this.host.dialogsSince(started) };
+    };
+    if (!surface && it.open) {
+      const known = await this.knownPopups();
+      for (const f of await origin.frames().catch(() => [] as FrameRef[])) await f.call('lookupArm').catch(() => {});
+      const opened = await this.openLookup(origin, before, it.open);
+      if (!opened.ok) return fail(opened.message);
+      let external: string | undefined;
+      for (let i = 0; i < 24 && !surface; i++) {
+        await origin.wait(250);
+        const r = await this.findSurface(origin, known, true);
+        surface = r.surface;
+        external = r.external ?? external;
+      }
+      if (!surface) {
+        return fail(
+          external
+            ? `다른 사이트 창(${siteOf(external)})이 열렸어요. 다른 사이트에서는 입력하지 않아요 — 사용자에게 직접 골라 달라고 하세요 (wait_for_user).`
+            : '검색 화면이 뜨지 않았어요. 여는 키가 맞는지(extract_fields의 "검색 팝업" 표시) 확인하거나 사용자에게 직접 골라 달라고 하세요.',
+        );
+      }
+    } else if (!surface) {
+      surface = (await this.findSurface(origin, new Map(), false)).surface;
+      // 검색 창 자체가 작업 탭인 경우 (click_button으로 열어서 그쪽으로 옮겨 온 뒤)
+      if (!surface && before.scan.fields.filter((f) => !f.manual).length <= 3) {
+        const st = await origin.main().call<LookupState>('lookupState', 'window').catch(() => undefined);
+        if (st?.found) surface = { page: origin, frame: origin.main(), mode: 'window' };
+      }
+      if (!surface) return fail('열려 있는 검색 화면이 없어요. open에 검색 버튼(또는 검색 팝업 칸)의 키를 주세요.');
+    }
+    return this.runLookup(origin, before, surface, it, started);
+  }
+
+  async searchPick(items: LookupItem[]): Promise<LookupResult[]> {
+    return this.run(async () => {
+      const out: LookupResult[] = [];
+      for (const it of items) out.push(await this.lookupOne(it));
+      return out;
+    });
+  }
+
   // ---------- 주소 검색 (다음 우편번호) ----------
 
   /** 지금 탭의 프레임과 팝업 창 중에서 우편번호 검색 화면인 프레임 */
@@ -1039,25 +1360,54 @@ export class DomDriver implements Driver {
     return undefined;
   }
 
-  async searchAddress(opts: { query: string; pick?: string; open?: string }): Promise<AddressResult> {
-    return this.host.agent(async () => {
+  async searchAddress(opts: { query: string; pick?: string; open?: string; detail?: string }): Promise<AddressResult> {
+    return this.run(async () => {
       const started = Date.now();
       const page = await this.host.page();
       const before = await this.knownKeys(page);
       const done = async (r: Omit<AddressResult, 'newFields' | 'changedFields' | 'dialogs'>): Promise<AddressResult> => {
+        // 검색 창으로 옮겨 갔던 작업 탭을 지원서 탭으로 되돌린다
+        if (!page.closed()) await this.host.use?.(page).catch(() => {});
         const diff = page.closed() ? undefined : await this.diffAfter(page, before, true).catch(() => undefined);
         return { ...r, newFields: diff?.fields ?? [], changedFields: diff?.changed ?? [], dialogs: await this.host.dialogsSince(started) };
       };
+      if (opts.open && this.pendingLookup) {
+        await this.closeSurface(this.pendingLookup.surface);
+        this.pendingLookup = undefined;
+      }
       let pc = await this.findPostcode(page);
+      // 다음 우편번호가 아닌 사이트 자체 주소 검색 창이면 일반 검색 팝업으로 다룬다
+      let other: Surface | undefined;
       if (!pc && opts.open) {
-        const r = await this.safeClick(page, opts.open);
+        const known = await this.knownPopups();
+        for (const f of await page.frames().catch(() => [] as FrameRef[])) await f.call('lookupArm').catch(() => {});
+        const r = await this.openLookup(page, before, opts.open);
         if (!r.ok) return done({ ok: false, message: r.message });
-        for (let i = 0; i < 20 && !pc; i++) {
+        const end = Date.now() + 8000;
+        for (let i = 0; !pc && Date.now() < end; i++) {
           await page.wait(300);
           pc = await this.findPostcode(page);
+          if (!pc && i >= 4) {
+            other = (await this.findSurface(page, known, true)).surface;
+            if (other && i >= 7) break;
+          }
         }
+      } else if (!pc) {
+        // 앞 호출이 열어 둔 주소 창 (결과 여러 개, 상세주소 필요)
+        const pend = this.pendingLookup;
+        this.pendingLookup = undefined;
+        const st = pend && !pend.origin.closed() ? await pend.surface.frame.call<LookupState>('lookupState', pend.surface.mode).catch(() => undefined) : undefined;
+        other = st?.found ? pend!.surface : (await this.findSurface(page, new Map(), false)).surface;
       }
-      if (!pc) return done({ ok: false, message: '주소 검색 화면을 찾지 못했어요. "우편번호 찾기" 버튼 키를 open으로 주거나, 사용자에게 직접 검색을 부탁하세요 (wait_for_user).' });
+      if (!pc && other) {
+        const r = await this.runLookup(page, before, other, { query: opts.query, pick: opts.pick, open: opts.open, address: true, detail: opts.detail }, started);
+        const note = r.ok ? (opts.detail ? '상세주소까지 검색 창에서 넣었어요. 지원서의 상세주소 칸을 확인하세요.' : '상세주소(동·호수)는 fill_fields로 이어서 넣으세요.') : r.message;
+        return { ok: r.ok, picked: r.picked, results: r.results, message: note, newFields: [], changedFields: r.changedFields, dialogs: r.dialogs };
+      }
+      if (!pc) {
+        await this.host.use?.(page).catch(() => {});
+        return done({ ok: false, message: '주소 검색 화면을 찾지 못했어요. "우편번호 찾기" 버튼 키를 open으로 주거나, 사용자에게 직접 검색을 부탁하세요 (wait_for_user).' });
+      }
       // 결과가 없으면(또는 지난 검색 결과면) 검색부터
       const searchAndWait = async (frame: FrameRef): Promise<PostcodeState> => {
         await frame.call('postcodeSearch', opts.query);
@@ -1107,7 +1457,7 @@ export class DomDriver implements Driver {
     const files = await this.files.list();
     if (!items.length) return { results: [], files };
     const vault = this.files;
-    return this.host.agent(async () => {
+    return this.run(async () => {
       const page = await this.host.page();
       const scan = await this.scanPage(page, false);
       const results: AttachItemResult[] = [];
@@ -1159,7 +1509,7 @@ export class DomDriver implements Driver {
   }
 
   async nextStep(key?: string): Promise<NavResult> {
-    return this.host.agent(async () => {
+    return this.run(async () => {
       const started = Date.now();
       const page = await this.host.page();
       const fromUrl = page.url();
@@ -1247,7 +1597,7 @@ export class DomDriver implements Driver {
       for (const [k, v] of Object.entries(now.values)) if (!sameValue(v, start.values[k] ?? '')) changes.push(`${k} 값이 바뀜: "${v}"`);
       if (changes.length) break;
     }
-    return this.host.agent(async () => {
+    return this.run(async () => {
       const diff = page.closed() ? undefined : await this.diffAfter(page, before, false).catch(() => undefined);
       return {
         changes,
@@ -1262,6 +1612,11 @@ export class DomDriver implements Driver {
   }
 
   // ---------- 스냅샷 ----------
+
+  async currentUrl(): Promise<string | undefined> {
+    const page = await this.host.page().catch(() => undefined);
+    return page && !page.closed() ? page.url() : undefined;
+  }
 
   async snapshot(dir: string): Promise<string[]> {
     const page = await this.host.page();

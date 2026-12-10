@@ -54,7 +54,7 @@ test('contenteditable 라벨(EditableLabel)은 칸이 아니라 라벨로 읽는
   assert.equal(scan.fields.find((f) => f.kind === 'checkbox')?.manual, 'consent');
 });
 
-test('div로 그린 주소 칸은 "직접 입력: 주소 검색 팝업"으로 표시하고 넣지 않는다', async () => {
+test('div로 그린 주소 칸은 주소 검색(search_address)으로 넣는 칸으로 표시하고 fill_fields로는 넣지 않는다', async () => {
   const zip = field(scan, '주소 › 우편번호');
   const road = field(scan, '주소 › 도로명주소');
   assert.equal(zip.manual, 'address');
@@ -63,7 +63,7 @@ test('div로 그린 주소 칸은 "직접 입력: 주소 검색 팝업"으로 �
   assert.equal(detail.placeholder, '상세주소');
   assert.equal(detail.manual, undefined, '상세주소는 진짜 input이라 채울 수 있다');
   const text = renderScan(scan);
-  assert.match(text, /주소 › 우편번호.*직접 입력: 주소 검색 팝업/);
+  assert.match(text, /주소 › 우편번호.*주소 검색/);
   const r = await driver.fill([{ key: zip.key, value: '06236' }]);
   assert.equal(r.outcomes[0].status, 'refused');
   assert.match(r.outcomes[0].message ?? '', /주소 검색/);

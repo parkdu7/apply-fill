@@ -1,7 +1,7 @@
 // 크롬 확장으로 BrowserHost 구현 (실사용). 사용자가 평소 쓰는 크롬·로그인 그대로 쓴다.
 // 실제 DOM 작업은 확장의 content script에 들어 있는 같은 dom 번들(src/dom)이 한다.
 // 실제 마우스·키보드가 없어서 click/fill/press/type은 dom/input.ts의 흉내 입력으로 보낸다.
-import { BridgeClient, type AttachOutcome, type BridgeFrame, type BridgeRequest, type BridgeTab, type LoginOutcome, type VaultFile } from './bridge.js';
+import { BridgeClient, SCAN_TIMEOUT, type AttachOutcome, type BridgeFrame, type BridgeRequest, type BridgeTab, type LoginOutcome, type VaultFile } from './bridge.js';
 import type { FileSource } from './files.js';
 import { DomDriver } from './driver.js';
 import type { AdapterStore } from './adapters.js';
@@ -22,7 +22,7 @@ class ExtFrame implements FrameRef {
 
   async call<T>(fn: ApiName, ...args: unknown[]): Promise<T> {
     try {
-      return await this.page.host.rpc<T>({ op: 'call', tabId: this.page.tabId, frameId: this.id, fn, args });
+      return await this.page.host.rpc<T>({ op: 'call', tabId: this.page.tabId, frameId: this.id, fn, args }, fn === 'scan' ? SCAN_TIMEOUT : undefined);
     } catch (e) {
       const code = (e as { code?: string }).code;
       if (code === 'no_frame') this.gone = true;
@@ -196,6 +196,11 @@ export class ExtHost implements BrowserHost, TabControl {
     const cur = this.current ?? ((await this.page()) as ExtPage);
     const list = await this.rpc<BridgeTab[]>({ op: 'popups', tabId: cur.tabId }).catch(() => []);
     return list.map((t) => this.wrap(t));
+  }
+
+  async use(page: PageRef): Promise<void> {
+    if (!(page instanceof ExtPage) || page.closed()) return;
+    this.current = this.wrap(await this.rpc<BridgeTab>({ op: 'use', tabId: page.tabId }));
   }
 
   /** 계정 보관함으로 로그인. 비밀번호는 확장 안에서만 오가고, 결과 상태만 돌아온다 */

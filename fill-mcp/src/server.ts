@@ -5,7 +5,8 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Driver } from './driver.js';
 import type { ExtHost } from './ext-host.js';
-import { renderAddress, renderAddRows, renderAttach, renderClick, renderFill, renderNav, renderScan, renderTabs, renderWait } from './format.js';
+import type { FailLog } from './faillog.js';
+import { renderAddress, renderAddRows, renderAttach, renderClick, renderFill, renderLookups, renderNav, renderScan, renderTabs, renderWait } from './format.js';
 import type { ProfileStore } from './profile.js';
 import type { TabControl } from './transport.js';
 
@@ -16,6 +17,8 @@ export interface ServerDeps {
   ext?: ExtHost;
   profile: ProfileStore;
   snapshotDir: string;
+  /** 도구 호출 기록 (data/logs) */
+  failLog?: FailLog;
 }
 
 export const INSTRUCTIONS = `지원서 기본정보 자동 입력 도구 (CareerLog). 목표: 적은 왕복으로 빠르게, 틀리지 않게.
@@ -25,7 +28,12 @@ export const INSTRUCTIONS = `지원서 기본정보 자동 입력 도구 (Career
    로그인 화면이면 login 도구를 한 번 쓴다 (확장의 계정 보관함에 그 사이트 계정이 있을 때만 된다. 비밀번호는 LLM에게 오지 않는다).
    안 되면 사용자가 직접 로그인한다. 아이디·비밀번호를 fill_fields로 넣지 않는다.
    CAPTCHA·2단계 인증·본인인증 화면이면 멈추고 사용자에게 맡긴다 (wait_for_user).
-2. 일반 칸은 fill_fields 한 번에 최대한 많이 보낸다. 프로필 값 그대로면 confidence "high", 추정·변환이면 "low".
+2. 일반 칸은 fill_fields 한 번에 최대한 많이 보낸다: values에 {"키": "값"}으로 몰아 넣고, 추정·변환한 칸의 키만 low에 적는다
+   (query·direct·overwrite 같은 옵션이 필요한 칸만 fields에). 같은 턴에 search_pick·search_address도 같이 불러 왕복을 줄인다.
+   "검색 팝업으로 넣는 칸"(학교·전공·자격증·회사 검색 등, extract 결과에 "여는 키"가 붙은 칸)은 search_pick으로 한 번에 넣는다:
+   items에 {open: 여는 키, query: 프로필의 이름 전체, pick: 고를 줄의 글자(캠퍼스·발행처까지)}를 칸마다 하나씩.
+   검색어는 도구가 알아서 줄여 다시 찾는다. 후보가 여러 개로 돌아오면 목록에서 프로필에 맞는 줄을 pick으로 주고 다시 부른다.
+   검색 팝업은 사용자에게 넘기지 않는다 (wait_for_user는 search_pick이 실패했을 때만).
 3. 반복 섹션(학력·경력·자격·외국어·IT활용·경험 등, extract 결과의 "반복 섹션")은 add_rows로 섹션마다 한 번에 넣는다.
    행 라벨은 지원서 팝업의 라벨을 쓴다 (모르면 프로필 키로 시도해도 된다: 입학일·졸업일·만점·취득일 같은 흔한 이름은 맞춰 준다).
    extract 결과에 "이 사이트에서 배운 것"(어댑터)이 있으면 거기 적힌 팝업 칸 라벨·최대 개수·먼저 넣을 칸을 그대로 따른다.
@@ -45,7 +53,7 @@ export const INSTRUCTIONS = `지원서 기본정보 자동 입력 도구 (Career
 6. 다단계 지원서: 이 단계에 사용자가 직접 할 칸(파일·동의·자기소개서·외부 팝업)이 남아 있으면 먼저 안내하고 멈춘다.
    사용자가 넘어가라고 하면 next_step. 알림창 메시지(필수 누락, 최대 개수 등)는 사용자에게 그대로 전한다.
    사용자가 지금 바로 할 일(성적 조회 팝업, 본인인증, 보관함에 없는 파일)이면 안내한 뒤 wait_for_user로 기다렸다가 이어서 한다.
-   주소 칸(우편번호 찾기 버튼, 읽기 전용 주소 칸)은 search_address로 넣는다 (프로필 주소의 도로명+건물번호로 검색, 상세주소는 fill_fields).
+   주소 칸(우편번호 찾기 버튼, 읽기 전용 주소 칸)은 search_address로 넣는다 (프로필 주소의 도로명+건물번호로 검색, detail에 상세주소도 같이 준다. 지원서에 따로 있는 상세주소 칸은 fill_fields).
    extract 결과의 "외부 연동"(YBM 토익 성적 불러오기, OPIc 성적 인증 등)은 자동으로 하지 않는다: 사용자에게 버튼을 눌러 달라고 안내하고
    wait_for_user(keys: 결과 칸)로 기다린 뒤, 들어온 점수·응시일이 프로필과 다르면 알린다.
 7. 끝나면 짧게: 채운 것, 노란색(확인 필요), 뺀 항목(개수 제한), 프로필과 다른 기존 값, 사용자가 직접 할 일.
@@ -60,6 +68,9 @@ export const INSTRUCTIONS = `지원서 기본정보 자동 입력 도구 (Career
 
 규칙
 - 프로필에 없는 값은 지어내지 말고 모아서 한 번에 사용자에게 묻는다. 답을 받으면 save_profile로 저장할지 물어본 뒤 저장한다.
+  필수가 아닌 칸은 묻지 않고 비워 둔 뒤 끝에 한 줄로 알린다. 물을 것은 채울 수 있는 칸을 다 채운 뒤에 한 번만 묻는다.
+- 날짜는 get_profile이 알려 주는 "오늘 날짜"를 기준으로 한다. 사이트가 스스로 넣은 값(재직 중 체크 → 종료일 등)은 고치지 않는다.
+- 마지막 정리는 10줄 안쪽으로 짧게 쓴다 (채운 칸을 하나하나 나열하지 않는다).
 - 제출·최종제출·지원하기·미리보기·삭제 버튼은 누르지 않는다 (도구도 막는다). 제출은 항상 사용자가 한다.
 - 자기소개서(essay), 동의/서약(consent), 민감정보(주민번호·계좌·비밀번호)는 채우지 않는다.
 - 파일 첨부는 파일 보관함에 있는 파일만 attach_files로 넣는다 (extract 결과에 "파일 보관함"이 보일 때). 없으면 사용자에게 맡긴다.
@@ -85,8 +96,20 @@ function guard<A>(fn: (args: A) => Promise<CallToolResult>): (args: A) => Promis
   };
 }
 
-export function createServer({ driver, browser, profile, snapshotDir, ext }: ServerDeps): McpServer {
+export function createServer({ driver, browser, profile, snapshotDir, ext, failLog }: ServerDeps): McpServer {
   const server = new McpServer({ name: 'careerlog-fill', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+  if (failLog) {
+    // 모든 도구 호출을 기록한다 (결과는 그대로 돌려준다. 기록이 실패해도 도구는 영향 없음)
+    type Cb = (args: unknown, extra: unknown) => Promise<CallToolResult>;
+    const register = server.registerTool.bind(server) as unknown as (name: string, cfg: unknown, cb: Cb) => unknown;
+    (server as unknown as { registerTool: typeof register }).registerTool = (name, cfg, cb) =>
+      register(name, cfg, async (args, extra) => {
+        const started = Date.now();
+        const result = await cb(args, extra);
+        await failLog.record(name, args, result, Date.now() - started).catch(() => undefined);
+        return result;
+      });
+  }
 
   server.registerTool(
     'browser_open',
@@ -127,10 +150,14 @@ export function createServer({ driver, browser, profile, snapshotDir, ext }: Ser
     },
     guard(async () => {
       const { filled, missing, created } = await profile.view();
+      const d = new Date();
+      const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      // 들여쓰기 없이 준다: 같은 내용인데 사용량이 20%쯤 덜 든다
       const lines = [
         created ? `프로필 파일이 없어서 예시로 새로 만들었어요: ${profile.path}` : `프로필: ${profile.path}`,
+        `오늘 날짜: ${today}`,
         '',
-        JSON.stringify(filled, null, 1),
+        JSON.stringify(filled),
       ];
       if (missing.length) lines.push('', `비어 있는 항목 ${missing.length}개: ${missing.slice(0, 80).join(', ')}${missing.length > 80 ? ' …' : ''}`);
       return text(lines.join('\n'));
@@ -181,8 +208,10 @@ export function createServer({ driver, browser, profile, snapshotDir, ext }: Ser
     {
       title: '칸 채우기',
       description:
-        '여러 칸을 한 번에 채우고, 다시 읽은 실제 값으로 칸마다 성공/불일치를 돌려준다. 채운 칸은 초록(확실)/노랑(low)/빨강(불일치)으로 표시된다. 순서대로 입력하므로 앞 칸 선택에 따라 열리는 칸은 뒤에 둔다. 편집 팝업이 입력 중에 닫히면 멈춘다. then_click을 주면 모든 칸이 성공했을 때 그 버튼(보통 팝업의 저장하기)까지 누른다.',
+        '여러 칸을 한 번에 채우고, 다시 읽은 실제 값으로 칸마다 성공/불일치를 돌려준다. 보통은 values({"f3": "값", …})와 low(추정한 칸의 키)만 쓰고, 옵션이 필요한 칸만 fields에 적는다. 채운 칸은 초록(확실)/노랑(low)/빨강(불일치)으로 표시된다. values → fields 순서대로 입력하므로 앞 칸 선택에 따라 열리는 칸은 뒤에 둔다. 편집 팝업이 입력 중에 닫히면 멈춘다. then_click을 주면 모든 칸이 성공했을 때 그 버튼(보통 팝업의 저장하기)까지 누른다.',
       inputSchema: {
+        values: z.record(z.string(), z.string()).optional().describe('{"칸 키": "넣을 값"} — 옵션 없이 값만 넣는 칸 (가장 짧은 형식). 선택형은 선택지 글자, 체크박스는 "true"/"false"'),
+        low: z.array(z.string()).max(200).optional().describe('values에 넣은 칸 중 추정·변환한 칸의 키 (노란색으로 표시). 나머지는 high'),
         fields: z
           .array(
             z.object({
@@ -199,12 +228,42 @@ export function createServer({ driver, browser, profile, snapshotDir, ext }: Ser
               overwrite: z.boolean().optional().describe('이미 값이 있는 칸을 덮어쓸지. 사용자가 원할 때만 true'),
             }),
           )
-          .min(1)
-          .max(200),
+          .max(200)
+          .optional(),
         then_click: z.string().optional().describe('모든 칸이 성공하면 이어서 누를 버튼 키 (팝업의 [행저장] 등). 제출 계열은 거부'),
       },
     },
-    guard(async ({ fields, then_click }) => text(renderFill(await driver.fill(fields, then_click)))),
+    guard(async ({ values, low, fields, then_click }) => {
+      const lowKeys = new Set(low ?? []);
+      const reqs = [
+        ...Object.entries(values ?? {}).map(([key, value]) => ({ key, value, confidence: lowKeys.has(key) ? ('low' as const) : ('high' as const) })),
+        ...(fields ?? []),
+      ];
+      if (!reqs.length) return text('넣을 칸이 없어요. values({"키": "값"})나 fields를 주세요.', true);
+      return text(renderFill(await driver.fill(reqs, then_click)));
+    }),
+  );
+
+  server.registerTool(
+    'search_pick',
+    {
+      title: '검색 팝업에서 골라 넣기',
+      description:
+        '학교·전공·자격증·회사처럼 "검색" 버튼(또는 칸)을 누르면 뜨는 검색 창·레이어에서 검색하고, 맞는 결과 줄을 눌러 지원서 칸에 넣는다. 여러 칸을 items로 한 번에 처리한다. 검색 결과가 없으면 검색어를 줄여 다시 찾고("고려대학교" → "고려대"), 맞는 줄이 하나로 정해지지 않으면 후보 목록을 돌려주고 검색 화면을 열어 둔다 — pick에 고를 줄의 글자를 주고 다시 부른다. 끝나면 지원서 탭으로 돌아와 바뀐 칸을 돌려준다. 다른 사이트로 열린 창에서는 입력하지 않는다.',
+      inputSchema: {
+        items: z
+          .array(
+            z.object({
+              open: z.string().optional().describe('검색 화면을 여는 키: extract_fields의 "여는 키"(검색 버튼 b…, 또는 칸 자체 f…). 검색 화면이 이미 열려 있으면 생략'),
+              query: z.string().describe('검색어: 프로필의 이름 그대로 (예: "고려대학교 세종캠퍼스", "정보처리기사")'),
+              pick: z.string().optional().describe('고를 줄에 들어 있는 글자. 비우면 query와 가장 잘 맞는 줄. 후보가 여러 개로 돌아오면 그 목록의 줄 글자를 준다'),
+            }),
+          )
+          .min(1)
+          .max(12),
+      },
+    },
+    guard(async ({ items }) => text(renderLookups(await driver.searchPick(items)))),
   );
 
   server.registerTool(
@@ -305,14 +364,15 @@ export function createServer({ driver, browser, profile, snapshotDir, ext }: Ser
     {
       title: '주소 검색 (우편번호)',
       description:
-        '다음(카카오) 우편번호 검색 팝업으로 주소를 넣는다. open에 "우편번호 찾기" 버튼 키를 주면 팝업을 열고, query로 검색해서 결과가 하나면(또는 pick 글자와 맞는 줄이 하나면) 누른다. 결과가 여러 개면 목록을 돌려주고 팝업을 열어 둔다 — pick을 주고 다시 부른다. 사이트가 채운 우편번호·주소 칸을 돌려준다.',
+        '주소 검색 팝업(다음 우편번호, 사이트 자체 주소 검색)으로 주소를 넣는다. open에 "우편번호 찾기" 버튼 키를 주면 팝업을 열고, query로 검색해서 결과가 하나면(또는 pick 글자와 맞는 줄이 하나면) 누른다. 결과가 여러 개면 목록을 돌려주고 팝업을 열어 둔다 — pick을 주고 다시 부른다. 사이트가 채운 우편번호·주소 칸을 돌려준다.',
       inputSchema: {
         query: z.string().describe('검색어: 프로필 주소의 도로명+건물번호 (예: "판교역로 166") 또는 동 이름'),
         pick: z.string().optional().describe('결과가 여러 개일 때 고를 줄에 들어 있는 글자 (우편번호, 건물명 등)'),
         open: z.string().optional().describe('검색 팝업을 여는 버튼 키 (이미 열려 있으면 생략)'),
+        detail: z.string().optional().describe('상세주소 (동·호수). 검색 창 안에 상세주소 칸이 있는 사이트에서만 쓰인다 — 처음부터 같이 줘도 된다'),
       },
     },
-    guard(async ({ query, pick, open }) => text(renderAddress(await driver.searchAddress({ query, pick, open })))),
+    guard(async ({ query, pick, open, detail }) => text(renderAddress(await driver.searchAddress({ query, pick, open, detail })))),
   );
 
   server.registerTool(

@@ -71,6 +71,8 @@ export interface BrowserHost {
   takeExternalTabs(): Promise<string | undefined>;
   /** 다른 탭·팝업 창 (주소 검색 팝업 등). 없으면 빈 배열 */
   popups?(): Promise<PageRef[]>;
+  /** 작업 탭을 이 탭으로 되돌린다 (검색 팝업 창으로 옮겨 갔다가 지원서 탭으로 돌아올 때) */
+  use?(page: PageRef): Promise<void>;
   /**
    * 이 안에서는 click/type/press를 진짜 입력(isTrusted)으로 보낸다. 흉내 입력만 쓰는 환경(확장)에만 있다.
    * 확장은 chrome.debugger로 보내서 그동안 크롬 위에 "디버깅 중" 알림줄이 뜬다.

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <title>검색 팝업 지원서</title>
+    <style>
+      table { border-collapse: collapse; }
+      th, td { border: 1px solid #ccc; padding: 4px 8px; text-align: left; }
+      .layer_pop { position: fixed; top: 60px; left: 80px; width: 420px; background: #fff; border: 1px solid #555; padding: 12px; }
+      .layer_pop li { cursor: pointer; padding: 3px; }
+      .layer_pop li.on { background: #def; }
+    </style>
+  </head>
+  <body>
+    <!--
+      검색 팝업 fixture (인크루트 채용 솔루션 지원서를 본뜸: seoulmilk.incruit.com)
+      - 학교명·전공: 읽기 전용 칸 + [학교검색]/[전공검색] 버튼 → 새 창(lookup-popup.html)에서 검색 → 결과 줄(td onclick)을 누르면 창이 닫히고 칸이 채워진다
+        ("고려대학교"로는 결과가 없고 "고려대"로 줄여야 나온다)
+      - 자격증: 버튼 없이 읽기 전용 칸을 누르면 새 창이 뜬다. 결과 줄은 자격증명/발행처 두 칸이고 둘 다 채운다
+      - 회사명: 페이지 안 레이어. 결과(li, 손가락 커서)를 고르고 [선택 완료]를 눌러야 닫힌다
+      - 주소: 사이트 자체 주소 검색 창 (다음 우편번호가 아님)
+      실제 사이트는 opener.document에 직접 쓰지만, file:// 에서는 창끼리 접근이 막혀서 postMessage로 흉내 낸다.
+    -->
+    <h2>학력사항</h2>
+    <form name="applyform">
+      <table>
+        <tr>
+          <th>대학교</th>
+          <td>
+            학교명 <input type="text" id="UniversityName" name="UniversityName" readonly maxlength="50" />
+            <button type="button" onclick="openPop('school', 'UniversityName')">학교검색</button>
+          </td>
+          <td>소재지 <input type="text" id="UniversityLoc" readonly maxlength="20" /></td>
+          <td>
+            전공 <input type="text" id="UniversityMajor" name="UniversityMajor" readonly maxlength="50" />
+            <button type="button" onclick="openPop('major', 'UniversityMajor')">전공검색</button>
+            <input type="text" id="UniversityMajor2" name="UniversityMajor2" readonly maxlength="50" />
+            <button type="button" onclick="openPop('major', 'UniversityMajor2')">전공검색</button>
+          </td>
+          <td>학점 <input type="text" id="Grade" name="Grade" maxlength="5" /></td>
+        </tr>
+      </table>
+
+      <h2>자격사항</h2>
+      <table>
+        <tr><th>자격증</th><th>발행처</th><th>등록번호</th></tr>
+        <tr>
+          <td><input type="text" id="License0" readonly maxlength="50" onclick="openPop('license', '0')" style="cursor: pointer" /></td>
+          <td><input type="text" id="LicenseOrg0" readonly maxlength="25" /></td>
+          <td><input type="text" id="LicenseNo0" maxlength="20" /></td>
+        </tr>
+        <tr>
+          <td><input type="text" id="License1" readonly maxlength="50" onclick="openPop('license', '1')" style="cursor: pointer" /></td>
+          <td><input type="text" id="LicenseOrg1" readonly maxlength="25" /></td>
+          <td><input type="text" id="LicenseNo1" maxlength="20" /></td>
+        </tr>
+      </table>
+
+      <h2>경력사항</h2>
+      <div>
+        <label for="Company">회사명</label> <input type="text" id="Company" readonly />
+        <button type="button" id="company-find">회사검색</button>
+      </div>
+      <div><label for="Dept">근무부서</label> <input type="text" id="Dept" /></div>
+
+      <h2>인적사항</h2>
+      <div>
+        <label for="Zip">우편번호</label> <input type="text" id="Zip" readonly maxlength="5" />
+        <button type="button" onclick="openPop('addr', 'Zip')">주소검색</button>
+      </div>
+      <div><label for="Addr">주소</label> <input type="text" id="Addr" readonly size="50" /></div>
+      <div><label for="Addr2">상세주소</label> <input type="text" id="Addr2" /></div>
+
+      <!-- 첫 줄에 rowspan 칸이 있는 표: 둘째·셋째 줄은 칸이 하나 적다 (머리글이 한 칸씩 밀려 읽히던 모양) -->
+      <h2>외국어</h2>
+      <table id="lang">
+        <tr><th>구분</th><th>시험명</th><th>점수</th><th>등록번호</th></tr>
+        <tr>
+          <th rowspan="3">영어</th>
+          <td><input type="text" id="LangName0" value="TOEIC" readonly /></td>
+          <td><input type="text" id="LangScore0" /></td>
+          <td><input type="text" id="LangNo0" /></td>
+        </tr>
+        <tr>
+          <td><input type="text" id="LangName1" value="OPIc" readonly /></td>
+          <td><input type="text" id="LangScore1" /></td>
+          <td><input type="text" id="LangNo1" /></td>
+        </tr>
+        <tr>
+          <td><input type="text" id="LangName2" value="TOEFL" readonly /></td>
+          <td><input type="text" id="LangScore2" /></td>
+          <td><input type="text" id="LangNo2" /></td>
+        </tr>
+      </table>
+    </form>
+
+    <script>
+      window.__fixtureState = { opened: 0, picks: 0 };
+      function openPop(kind, elemid) {
+        window.__fixtureState.opened++;
+        window.open('lookup-popup.html?kind=' + kind + '&elemid=' + elemid, 'search', 'width=540,height=460');
+      }
+      window.addEventListener('message', (e) => {
+        const d = e.data;
+        if (!d || d.type !== 'lookup') return;
+        window.__fixtureState.picks++;
+        if (d.kind === 'license') {
+          document.getElementById('License' + d.elemid).value = d.name;
+          document.getElementById('LicenseOrg' + d.elemid).value = d.organ;
+        } else if (d.kind === 'addr') {
+          document.getElementById('Zip').value = d.zip;
+          document.getElementById('Addr').value = d.name;
+        } else document.getElementById(d.elemid).value = d.name;
+      });
+
+      // 회사 검색: 페이지 안 레이어, 고르고 [선택 완료]를 눌러야 닫힌다
+      const COMPANIES = ['씨넷', '씨넷테크놀로지', '씨넷시스템즈', '한국전자'];
+      document.getElementById('company-find').addEventListener('click', () => {
+        if (document.querySelector('.layer_pop')) return;
+        const layer = document.createElement('div');
+        layer.className = 'layer_pop';
+        layer.innerHTML =
+          '<h3>회사 검색</h3><div><input type="text" class="keyword" placeholder="회사명" /> <a href="#" class="btn_search">조회</a></div><ul class="result"></ul><div><button type="button" class="ok">선택 완료</button> <button type="button" class="close">닫기</button></div>';
+        document.body.append(layer);
+        let chosen = '';
+        layer.querySelector('.btn_search').addEventListener('click', (ev) => {
+          ev.preventDefault();
+          const q = layer.querySelector('.keyword').value.trim();
+          const ul = layer.querySelector('.result');
+          ul.innerHTML = '';
+          setTimeout(() => {
+            const hits = q ? COMPANIES.filter((c) => c.includes(q)) : [];
+            if (!hits.length) ul.innerHTML = '<p>조회된 결과가 없습니다.</p>';
+            for (const h of hits) {
+              const li = document.createElement('li');
+              li.textContent = h;
+              li.addEventListener('click', () => {
+                for (const x of ul.children) x.classList.remove('on');
+                li.classList.add('on');
+                chosen = h;
+              });
+              ul.append(li);
+            }
+          }, 120);
+        });
+        layer.querySelector('.ok').addEventListener('click', () => {
+          if (!chosen) return;
+          document.getElementById('Company').value = chosen;
+          layer.remove();
+        });
+        layer.querySelector('.close').addEventListener('click', () => layer.remove());
+      });
+    </script>
+  </body>
+</html>

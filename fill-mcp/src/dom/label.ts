@@ -41,12 +41,34 @@ function byFormControl(el: Element): LabelHit | null {
   return l && !l.contains(el) ? hit(textOf(l), l) : null;
 }
 
+/**
+ * 표에서 이 칸이 실제로 놓이는 열 번호. 윗줄의 rowspan 칸이 차지한 열까지 센다
+ * (첫 줄에 rowspan=3 "외국어" 칸이 있으면 둘째·셋째 줄의 칸은 한 열씩 밀려 있다).
+ */
 function columnIndex(cell: HTMLTableCellElement): number {
-  let i = 0;
-  for (let c = cell.previousElementSibling as HTMLTableCellElement | null; c; c = c.previousElementSibling as HTMLTableCellElement | null) {
-    i += c.colSpan || 1;
+  const simple = () => {
+    let i = 0;
+    for (let c = cell.previousElementSibling as HTMLTableCellElement | null; c; c = c.previousElementSibling as HTMLTableCellElement | null) i += c.colSpan || 1;
+    return i;
+  };
+  const table = cell.closest('table');
+  const rows = table ? Array.from(table.rows) : [];
+  const target = rows.indexOf(cell.parentElement as HTMLTableRowElement);
+  if (target <= 0 || target > 300) return simple();
+  // carry[열] = 그 열을 아직 차지하고 있는 윗줄 칸의 남은 줄 수
+  const carry: number[] = [];
+  for (let r = 0; r <= target; r++) {
+    let col = 0;
+    for (const c of Array.from(rows[r].cells)) {
+      while (carry[col] > 0) col++;
+      if (c === cell) return col;
+      const span = c.colSpan || 1;
+      if ((c.rowSpan || 1) > 1) for (let k = 0; k < span; k++) carry[col + k] = c.rowSpan;
+      col += span;
+    }
+    for (let k = 0; k < carry.length; k++) if (carry[k] > 0) carry[k]--;
   }
-  return i;
+  return simple();
 }
 
 function headerCellAt(row: HTMLTableRowElement, col: number): HTMLTableCellElement | null {
@@ -237,11 +259,12 @@ export function placeholderNoun(ph: string | null | undefined): string {
 /**
  * 일반 입력 칸의 라벨.
  * row: 다른 칸·버튼을 건너서 찾은 줄 라벨 (placeholder를 라벨로 쓴 경우). 한 줄에 칸이 여러 개면 "줄 라벨 › 칸 이름"으로 합친다.
+ * skipAria: aria-label이 칸 이름이 아니라 동작 설명("Open calendar")인 요소
  */
-export function fieldLabel(el: Element): LabelHit & { row?: LabelHit } {
+export function fieldLabel(el: Element, skipAria = false): LabelHit & { row?: LabelHit } {
   const direct =
     byAriaLabelledby(el) ??
-    hit(clean(el.getAttribute('aria-label')), el) ??
+    (skipAria ? null : hit(clean(el.getAttribute('aria-label')), el)) ??
     byLabelElement(el) ??
     byFormControl(el) ??
     byTable(el) ??
@@ -259,6 +282,13 @@ export function fieldLabel(el: Element): LabelHit & { row?: LabelHit } {
 
 /** 라디오/체크박스의 선택지 라벨 ("남", "여") */
 export function optionLabel(input: HTMLInputElement): string {
+  // 이 칸만 감싼 <label>이 먼저다: 첫 선택지에 id를 주고 그룹 라벨을 <label for>로 붙인 사이트가 있다
+  // (<label for="genderFlag">성별</label> … <label><input id="genderFlag">남</label> → "성별"이 아니라 "남")
+  const wrap = input.closest('label');
+  if (wrap && wrap.querySelectorAll('input').length === 1) {
+    const own = textOf(wrap);
+    if (own) return trimLabel(own);
+  }
   const t = byLabelElement(input)?.text || clean(input.getAttribute('aria-label'));
   if (t) return trimLabel(t);
   // <input> 남 처럼 바로 뒤에 글자가 오는 경우

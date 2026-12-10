@@ -1,5 +1,6 @@
 // 값 입력 + 재확인(검증). 각 칸에 실제로 들어간 값을 돌려줘서 LLM이 불일치를 보고 재시도할 수 있게 한다.
 // Escape 키는 어디서도 보내지 않는다 (편집 팝업이 닫혀 입력한 행이 사라진다).
+import { calTriggerValue, fillCal, isCalInput, isCalTrigger } from './calendar.js';
 import { optionLabel } from './label.js';
 import {
   DIRECT_OPTION,
@@ -32,6 +33,7 @@ import {
   fireInput,
   fireKeyup,
   pointerClick,
+  pressEnter,
   selectedText,
   setNativeValue,
   sleep,
@@ -39,6 +41,7 @@ import {
   textOf,
   visible,
   waitFor,
+  wantsEnter,
 } from './util.js';
 
 const MANUAL_MESSAGE: Record<ManualReason, string> = {
@@ -47,10 +50,10 @@ const MANUAL_MESSAGE: Record<ManualReason, string> = {
   sensitive: '민감정보 칸은 입력하지 않습니다',
   essay: '자기소개서는 직접 작성하는 칸입니다',
   consent: '동의/서약은 직접 읽고 체크해 주세요',
-  readonly: '읽기 전용 칸입니다 (검색 팝업 등으로 직접 입력)',
+  readonly: '읽기 전용 칸입니다 (검색 팝업으로 넣는 칸이면 search_pick, 주소면 search_address로 넣으세요)',
   disabled: '비활성화된 칸입니다 (앞 항목을 먼저 선택해야 할 수 있음)',
-  address: '주소 검색 팝업으로만 넣을 수 있는 칸입니다 (사용자에게 직접 입력을 안내해 주세요)',
-  popup: '검색 팝업으로만 넣을 수 있는 칸입니다 (사용자에게 직접 입력을 안내해 주세요)',
+  address: '주소 검색 팝업으로만 넣을 수 있는 칸입니다 (search_address로 넣으세요)',
+  popup: '검색 팝업으로만 넣을 수 있는 칸입니다 (search_pick의 open에 이 칸 키를 주세요)',
 };
 
 const TRUE = /^(true|y|yes|on|1|o|예|네|체크|선택|해당|있음|대상)$/i;
@@ -76,6 +79,8 @@ function iconChecked(el: HTMLElement): boolean {
 /** 칸의 현재 값. asUserValue면 select의 기본 선택(첫 항목)은 빈 값으로 본다 (덮어쓰기 판단용) */
 export function readValue(els: HTMLElement[], kind: FieldKind, asUserValue = false): string {
   const el = els[0];
+  // 버튼만 있는 달력 칸(Ark UI): 버튼 글자가 값이다
+  if (isCalTrigger(el)) return calTriggerValue(el);
   switch (kind) {
     case 'radio': {
       const r = (els as HTMLInputElement[]).find((x) => x.checked);
@@ -280,6 +285,18 @@ async function fillAntPicker(el: HTMLInputElement, value: string): Promise<Fille
   return { expected: el.value };
 }
 
+// ---------- Ark UI(Zag.js) DatePicker ----------
+
+/** 달력 팝업에서 눌러 고른다 (calendar.ts). 여는 버튼이 없는 칸만 글자로 넣는다 */
+async function fillCalField(els: HTMLElement[], value: string, kind: FieldKind): Promise<FillerResult> {
+  const p = dateParts(value);
+  if (!p?.m) return { fail: '날짜를 읽지 못했어요 — YYYY-MM-DD 형식으로 보내 주세요' };
+  const r = await fillCal(els[0], p);
+  if (r.noTrigger) return fillTextLike(els, value, kind);
+  if (r.fail) return { fail: r.fail };
+  return { expected: r.value };
+}
+
 async function fillEditable(els: HTMLElement[], value: string): Promise<FillerResult> {
   const el = els[0];
   el.focus();
@@ -394,7 +411,18 @@ async function fillCombobox(els: HTMLElement[], req: FillRequest): Promise<Fille
   el.focus();
   setNativeValue(el, query);
   fireInput(el, query);
-  const lb = await waitForSuggestions(el);
+  // "키워드 입력 후 Enter로 검색" 칸은 Enter를 눌러야 목록이 뜬다
+  const enter = wantsEnter(el);
+  if (enter) {
+    await sleep(50);
+    pressEnter(el);
+  }
+  let lb = await waitForSuggestions(el);
+  // 안내가 없어도 type=search 칸은 Enter로 검색하는 경우가 많다
+  if (!enter && el.type === 'search' && !(lb && optionsIn(lb).length)) {
+    pressEnter(el);
+    lb = await waitForSuggestions(el);
+  }
   const opts = lb ? optionsIn(lb) : [];
   const dial = dialGuard(opts, req.value);
   const pick: Pick<OptionItem> = dial.fail ? { none: true } : pickOption(opts, dial.value, req.prefer);
@@ -650,7 +678,8 @@ async function fillOne(req: FillRequest): Promise<FillOutcome> {
         res = await fillEditable(els, value);
         break;
       default:
-        res = antPickerInput(els[0]) ? await fillAntPicker(els[0], value) : await fillTextLike(els, value, kind);
+        if (isCalTrigger(els[0]) || isCalInput(els[0])) res = await fillCalField(els, value, kind);
+        else res = antPickerInput(els[0]) ? await fillAntPicker(els[0], value) : await fillTextLike(els, value, kind);
     }
   } catch (e) {
     return { key: req.key, status: 'error', kind, label, message: e instanceof Error ? e.message : String(e) };
@@ -722,6 +751,25 @@ export function markOption(
 export function armSearch(key: string, withDeps = true): { sig: string; deps: number } {
   const el = find(key)[0];
   return el ? armPick(el, withDeps) : { sig: '', deps: 0 };
+}
+
+/**
+ * 키보드 방식(드라이버)에서 글자를 친 뒤: Enter로 검색하는 칸이면 Enter를 누른다.
+ * fallback: 목록이 안 떴을 때 type=search 칸도 Enter를 눌러 본다.
+ */
+export function enterSearch(key: string, fallback = false): boolean {
+  const el = find(key)[0] as HTMLInputElement | undefined;
+  if (!el || !(wantsEnter(el) || (fallback && el.type === 'search'))) return false;
+  pressEnter(el);
+  return true;
+}
+
+/** 못 고른 검색 칸에 남은 검색어를 지운다 (남겨 두면 다음 호출이 "이미 같은 값"으로 착각한다) */
+export function clearQuery(key: string): void {
+  const el = find(key)[0] as HTMLInputElement | undefined;
+  if (!el || el.dataset.clfKind !== 'combobox' || !('value' in el)) return;
+  setNativeValue(el, '');
+  fireInput(el, '');
 }
 
 /** 지금 이 칸의 목록 내용 (검색 결과가 바뀌었는지 볼 때) */

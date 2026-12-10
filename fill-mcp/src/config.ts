@@ -18,6 +18,8 @@ export interface Config {
   profilePath: string;
   examplePath: string;
   snapshotDir: string;
+  /** 도구 호출 기록 (data/logs/YYYY-MM-DD.jsonl) */
+  logDir: string;
   domBundlePath: string;
   /** 배운 사이트 어댑터 (개인 데이터) */
   adaptersDir: string;
@@ -34,6 +36,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     profilePath: env.CAREERLOG_PROFILE ?? path.join(dataDir, 'profile.json'),
     examplePath: path.join(PACKAGE_ROOT, 'profile.example.json'),
     snapshotDir: path.join(dataDir, 'snapshots'),
+    logDir: path.join(dataDir, 'logs'),
     domBundlePath: path.join(PACKAGE_ROOT, 'dist', 'dom.js'),
     adaptersDir: path.join(dataDir, 'adapters'),
     adapterSeedDir: path.join(PACKAGE_ROOT, 'adapters'),

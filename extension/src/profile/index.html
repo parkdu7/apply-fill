@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CareerLog 프로필</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header id="bar">
+      <strong>프로필</strong>
+      <input type="search" id="search" placeholder="찾기 (항목 이름·값)" />
+      <label class="chk"><input type="checkbox" id="only-empty" /> 빈 항목만</label>
+      <button id="next-empty" class="chip" title="다음 빈 항목으로 이동" hidden></button>
+      <span class="grow"></span>
+      <span id="msg" class="small"></span>
+      <button id="raw-toggle" title="JSON 원문으로 보기/고치기">JSON</button>
+      <button id="reload" title="파일에서 다시 불러오기 (저장 안 한 내용은 버려요)">다시 불러오기</button>
+      <button id="save" class="primary" title="Ctrl+S" disabled>저장</button>
+    </header>
+    <div id="banner" class="banner" hidden></div>
+    <div id="layout">
+      <nav id="toc"></nav>
+      <main>
+        <p class="hint">
+          지원서에 넣는 값의 출처예요. 여기서 고치고 [저장]하면 다음 채우기부터 바로 쓰여요. 빈 칸은 노랗게 표시돼요.
+          주민번호·계좌·비밀번호는 저장되지 않아요. <span id="path" class="small"></span>
+        </p>
+        <div id="sections"></div>
+        <section id="raw" hidden>
+          <p class="hint">JSON 원문이에요. 고친 뒤 [적용]을 누르면 위 화면에 반영돼요 (저장은 따로 눌러야 해요).</p>
+          <textarea id="raw-text" spellcheck="false"></textarea>
+          <div class="row"><button id="raw-apply" class="primary">적용</button><span id="raw-msg" class="small"></span></div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

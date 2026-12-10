@@ -48,6 +48,7 @@ const wrapFrame = (f: FrameRef): SynthFrame => {
 };
 
 const pages = new WeakMap<PageRef, PageRef>();
+const inner = new WeakMap<PageRef, PageRef>();
 function wrapPage(p: PageRef): PageRef {
   let w = pages.get(p);
   if (!w) {
@@ -66,6 +67,7 @@ function wrapPage(p: PageRef): PageRef {
       html: () => p.html(),
     };
     pages.set(p, w);
+    inner.set(w, p);
   }
   return w;
 }
@@ -89,6 +91,10 @@ export class SyntheticHost implements BrowserHost {
   }
   async popups(): Promise<PageRef[]> {
     return (await this.pw.popups()).map(wrapPage);
+  }
+  async use(page: PageRef): Promise<void> {
+    const p = inner.get(page);
+    if (p) await this.pw.use(p);
   }
   /** 확장의 chrome.debugger 경로 흉내 (CLF_SYNTHETIC_TRUSTED=0이면 없는 것으로: 흉내 입력만) */
   withTrusted?: <T>(fn: () => Promise<T>) => Promise<T> =

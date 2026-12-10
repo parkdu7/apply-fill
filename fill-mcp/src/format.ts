@@ -2,7 +2,7 @@
 import type { SiteAdapter } from './adapters.js';
 import type { ActionButton, ButtonKind, Field, FillOutcome, ManualReason, PageScan } from './dom/types.js';
 import type { VaultFile } from './bridge.js';
-import type { AddressResult, AddRowsResult, AttachItemResult, ChangedField, ClickResult, FillResult, NavResult, ResetInfo, ScanResult, WaitResult } from './driver.js';
+import type { AddressResult, AddRowsResult, AttachItemResult, ChangedField, ClickResult, FillResult, LookupResult, NavResult, ResetInfo, ScanResult, WaitResult } from './driver.js';
 import type { DialogRecord, TabInfo } from './transport.js';
 
 const MANUAL_TEXT: Record<ManualReason, string> = {
@@ -11,10 +11,10 @@ const MANUAL_TEXT: Record<ManualReason, string> = {
   sensitive: '민감정보',
   essay: '자기소개서 (직접 작성)',
   consent: '동의/서약 (직접 확인)',
-  readonly: '읽기 전용 (검색 팝업 등)',
+  readonly: '읽기 전용',
   disabled: '비활성 (앞 항목 선택 필요하거나 자동 입력됨)',
-  address: '직접 입력: 주소 검색 팝업 (입력 칸이 아니라 팝업으로만 들어감, 사용자에게 안내)',
-  popup: '직접 입력: 검색 팝업 (입력 칸이 아님, 사용자에게 안내)',
+  address: '주소 검색 팝업으로만 들어감 (search_address의 open에 주소 검색 버튼 키)',
+  popup: '검색 팝업으로만 들어감 (search_pick의 open에 이 칸 키나 검색 버튼 키)',
 };
 
 const BUTTON_TEXT: Record<ButtonKind, string> = {
@@ -45,12 +45,21 @@ const HANDLED_TEXT: Record<DialogRecord['handled'], string> = {
   user: '사용자에게 맡김',
 };
 
-export function renderField(f: Field): string {
+/** seen: 긴 선택지 목록이 앞 칸과 똑같으면 "[=f54 선택지]"로 줄인다 (학력 줄마다 같은 목록이 반복된다) */
+export function renderField(f: Field, seen?: Map<string, string>): string {
   let s = `${f.key} ${f.kind} "${f.label || '(라벨 없음)'}"`;
   if (f.nth) s += ` #${f.nth}`;
   if (f.part) s += ` (칸 ${f.part})`;
   if (f.required) s += ' *필수';
-  if (f.options) s += ` [${f.options.join(' | ')}${f.moreOptions ? ` | …외 ${f.moreOptions}개` : ''}]`;
+  if (f.options) {
+    const list = `${f.options.join(' | ')}${f.moreOptions ? ` | …외 ${f.moreOptions}개` : ''}`;
+    const same = list.length > 30 ? seen?.get(list) : undefined;
+    if (same) s += ` [=${same} 선택지]`;
+    else {
+      s += ` [${list}]`;
+      if (list.length > 30) seen?.set(list, f.key);
+    }
+  }
   if (f.placeholder) s += ` ph="${f.placeholder}"`;
   if (f.maxLength) s += ` max=${f.maxLength}`;
   if (f.hint) s += ` hint="${f.hint}"`;
@@ -128,6 +137,7 @@ export function renderScan(s: ScanResult): string {
   // 에이전트가 넣고 확인까지 끝난 칸은 섹션마다 키만 한 줄로 접는다
   let section: string | undefined;
   let done: string[] = [];
+  const seen = new Map<string, string>();
   const flush = () => {
     if (done.length) lines.push(`✓ 에이전트 입력 ${done.length}칸: ${done.join(', ')}`);
     done = [];
@@ -139,12 +149,22 @@ export function renderScan(s: ScanResult): string {
       lines.push('', `## ${section || '(섹션 없음)'}`);
     }
     if (f.filledByAgent && f.value !== undefined && f.value !== '' && f.value !== 'false') done.push(f.key);
-    else lines.push(renderField(f));
+    else lines.push(renderField(f, seen));
   }
   flush();
-  if (manual.length) {
+  // 검색 팝업으로 넣는 칸: 여는 키와 함께 따로 모아 준다 (search_pick / 주소는 search_address)
+  const lookups = manual.filter((f) => f.lookup);
+  const rest = manual.filter((f) => !f.lookup);
+  if (lookups.length) {
+    lines.push('', '## 검색 팝업으로 넣는 칸 (open에 "여는 키"를 준다)');
+    for (const f of lookups) {
+      const address = f.manual === 'address' || /주소|우편/.test(`${f.label} ${f.hint ?? ''}`);
+      lines.push(`${renderField(f, seen)} — ${address ? '주소 검색(search_address)' : 'search_pick'} · 여는 키 ${f.lookup}`);
+    }
+  }
+  if (rest.length) {
     lines.push('', '## 직접 처리 필요 (fill_fields 불가)');
-    for (const f of manual) lines.push(`${renderField(f)} — ${MANUAL_TEXT[f.manual!]}`);
+    for (const f of rest) lines.push(`${renderField(f, seen)} — ${MANUAL_TEXT[f.manual!]}`);
   }
   if (s.cards?.length) {
     lines.push('', '## 반복 섹션 (add_rows로 추가)');
@@ -196,7 +216,7 @@ export function renderFill(r: FillResult): string {
   }
   lines.push(...renderDialogs(r.dialogs));
   if (r.newFields.length) {
-    lines.push('', `입력 후 새로 나타난 칸 ${r.newFields.length}개:`, ...r.newFields.map(renderField));
+    lines.push('', `입력 후 새로 나타난 칸 ${r.newFields.length}개:`, ...r.newFields.map((f) => renderField(f)));
   }
   lines.push(...renderChanged(r.changedFields, '입력 뒤 값이 바뀐 다른 칸'));
   return lines.join('\n');
@@ -222,7 +242,7 @@ export function renderAddRows(r: AddRowsResult): string {
     const title = r.inline
       ? '새로 펼쳐진 줄의 칸 (fill_fields로 고치세요, 저장 버튼은 없어요):'
       : `열려 있는 팝업의 칸 (fill_fields로 고친 뒤 then_click: "${r.saveKey ?? '저장 버튼 키'}"):`;
-    lines.push('', title, ...r.openFields.map(renderField));
+    lines.push('', title, ...r.openFields.map((f) => renderField(f)));
   }
   for (const n of r.notices) if (n) lines.push('', `알림: ${n}`);
   lines.push(...renderDialogs(r.dialogs));
@@ -236,7 +256,7 @@ export function renderClick(r: ClickResult): string {
   if (!r.ok) return [`버튼을 누르지 않았어요: ${r.message}`, ...renderDialogs(r.dialogs)].join('\n');
   const lines = [`"${r.text}" ${r.clicks}번 눌렀어요.${r.message ? ` ${r.message}` : ''}`];
   if (r.modal) lines.push(...renderModal(r.modal));
-  if (r.newFields.length) lines.push('', `새로 생긴 칸 ${r.newFields.length}개:`, ...r.newFields.map(renderField));
+  if (r.newFields.length) lines.push('', `새로 생긴 칸 ${r.newFields.length}개:`, ...r.newFields.map((f) => renderField(f)));
   else if (!r.switchedTab) lines.push('새로 생긴 칸은 없어요.');
   if (r.newButtons.length) lines.push('', '새로 생긴 버튼:', ...renderButtons(r.newButtons));
   lines.push(...renderChanged(r.changedFields, '누른 뒤 값이 바뀐 칸'));
@@ -266,7 +286,7 @@ export function renderWait(r: WaitResult, reason: string): string {
       : `"${reason}" — 사용자 작업을 감지해서 이어서 진행해요 (${r.waitedSec}초): ${r.changes.join(', ')}`,
   ];
   if (r.modal) lines.push(...renderModal(r.modal));
-  if (r.newFields.length) lines.push('', `새로 생긴 칸 ${r.newFields.length}개:`, ...r.newFields.map(renderField));
+  if (r.newFields.length) lines.push('', `새로 생긴 칸 ${r.newFields.length}개:`, ...r.newFields.map((f) => renderField(f)));
   lines.push(...renderChanged(r.changedFields, '값이 바뀐 칸'));
   lines.push(...renderDialogs(r.dialogs));
   return lines.join('\n');
@@ -292,12 +312,26 @@ export function renderAttach(r: { results: AttachItemResult[]; files: VaultFile[
   return [`첨부 결과: 성공 ${r.results.filter((x) => x.ok).length} · 실패 ${r.results.filter((x) => !x.ok).length}`, ...lines].join('\n');
 }
 
+export function renderLookups(list: LookupResult[]): string {
+  const lines: string[] = [];
+  for (const r of list) {
+    const what = `${r.open ? `${r.open} ` : ''}"${r.query}"`;
+    if (lines.length) lines.push('');
+    if (r.ok) lines.push(`✓ ${what} → "${r.picked}" 골랐어요${r.usedQuery ? ` (검색어 "${r.usedQuery}")` : ''}${r.message ? ` — ${r.message}` : ''}`);
+    else lines.push(`✗ ${what} — ${r.message ?? '고르지 못했어요'}`);
+    if (r.results?.length) lines.push(...r.results.map((t, i) => `  ${i + 1}. ${t}`));
+    for (const c of r.changedFields) lines.push(`  ${c.field.key} "${c.field.label}": ${JSON.stringify(c.from)} → ${JSON.stringify(c.field.value ?? '')}`);
+    lines.push(...renderDialogs(r.dialogs).filter(Boolean));
+  }
+  return lines.join(String.fromCharCode(10));
+}
+
 export function renderAddress(r: AddressResult): string {
   const lines = [r.ok ? `✓ 주소를 골랐어요: ${r.picked}` : `✗ ${r.message ?? '주소를 넣지 못했어요'}`];
   if (r.ok && r.message) lines.push(r.message);
   if (r.results?.length) lines.push('', '검색 결과:', ...r.results.map((t, i) => `${i + 1}. ${t}`));
   lines.push(...renderChanged(r.changedFields, '값이 바뀐 칸'));
-  if (r.newFields.length) lines.push('', `새로 생긴 칸 ${r.newFields.length}개:`, ...r.newFields.map(renderField));
+  if (r.newFields.length) lines.push('', `새로 생긴 칸 ${r.newFields.length}개:`, ...r.newFields.map((f) => renderField(f)));
   lines.push(...renderDialogs(r.dialogs));
   return lines.join('\n');
 }

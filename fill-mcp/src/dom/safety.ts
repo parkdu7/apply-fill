@@ -76,5 +76,7 @@ export function classifyButtonText(text: string, dialogText?: string): ButtonKin
   if (t.length <= 12 && ADD_BUTTON.test(t)) return 'add';
   if (EDIT_BUTTON.test(t)) return 'edit';
   if (SEARCH_BUTTON.test(t)) return 'search';
+  // [우편번호] 하나만 적힌 버튼도 주소 검색 창을 연다
+  if (/^(우편\s*번호|주소|도로명\s*주소)$/.test(t)) return 'search';
   return 'other';
 }

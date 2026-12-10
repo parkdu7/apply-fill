@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <title>채용정보</title>
+  </head>
+  <body>
+    <!-- 인크루트 채용 솔루션의 검색 창(popup_searchschool.asp, popup_searchlicense.asp)을 본뜸: 검색 결과는 AJAX로 #divSearchList에 표로 들어온다 -->
+    <div class="popup_search">
+      <h3 id="title">검색</h3>
+      <form name="frmSearch" id="frmSearch" onsubmit="return frmSubmit();">
+        <table class="writeFormGray">
+          <tbody>
+            <tr>
+              <th width="100" align="left" id="label">이름</th>
+              <td width="400">
+                <span class="marginBottom">
+                  <input type="text" size="40" name="Sch_Nm" id="Sch_Nm" value="" />
+                  <button type="button" class="btDefault" onclick="frmSubmit()">검색</button>
+                </span>
+                <span>예) 한국외대-->한국, New York Univ.-->New</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </form>
+      <hr />
+      <div id="divSearchList" style="overflow-y: auto; width: 490px; height: 200px; text-align: center">
+        <table border="0" cellpadding="0" cellspacing="0" width="100%">
+          <tr><td>입력하신 내용을 삭제 하시려면<br />아래의 <font>입력내용 삭제하기</font> 버튼을 누르시기 바랍니다.</td></tr>
+          <tr><td align="center"><button type="button" class="btDefault" onclick="fnReset();">입력내용 삭제하기</button></td></tr>
+        </table>
+      </div>
+    </div>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const kind = params.get('kind');
+      const elemid = params.get('elemid');
+      const DB = {
+        school: ['고려대', '고려대 세종캠퍼스', '고려사이버대', '한국대', '한국외대'].map((n) => [n]),
+        major: ['컴퓨터융합소프트웨어학과', '컴퓨터융합학부', '컴퓨터공학', '전기전자컴퓨터공학'].map((n) => [n]),
+        license: [
+          ['기술지도사(정보처리)', '중소벤처기업부'],
+          ['정보처리기능사', '한국산업인력공단'],
+          ['정보처리기사', '한국산업인력공단'],
+          ['Oracle SQLD', 'Oracle'],
+          ['SQL개발자(SQLD)', '한국데이터산업진흥원'],
+        ],
+        addr: [
+          ['13561', '경기도 성남시 분당구 행복로 18 (가상동, 예시마을)'],
+          ['13562', '경기도 성남시 분당구 행복로 180'],
+        ],
+      };
+      const TITLE = { school: '대학교', major: '전공', license: '자격증', addr: '주소' }[kind] ?? '';
+      document.getElementById('title').textContent = TITLE + ' 검색';
+      document.getElementById('label').textContent = kind === 'license' ? '자격증명' : kind === 'addr' ? '도로명' : '학교명';
+      window.__searches = [];
+
+      function frmSubmit() {
+        const q = document.getElementById('Sch_Nm').value.trim();
+        window.__searches.push(q);
+        const box = document.getElementById('divSearchList');
+        // 서버 응답이 조금 늦게 오는 것처럼
+        setTimeout(() => {
+          const rows = (DB[kind] ?? []).filter((r) => (kind === 'addr' ? r[1] : r[0]).includes(q));
+          const head = kind === 'license' ? '<th width="40%">자격증명</th><th width="40%">발행처</th>' : kind === 'addr' ? '<th>우편번호</th><th>주소</th>' : '<th>' + TITLE + '명</th>';
+          let body = '';
+          if (!rows.length || !q) {
+            body = '<tr><td align="center">검색된 내용이 없습니다.<br>검색어를 확인하신 후 다시 검색해 보시기 바랍니다.</td></tr>';
+          } else {
+            for (const r of rows) {
+              const call = "fnConfirm('" + r.join("','") + "');";
+              body += '<tr>' + r.map((c) => '<td onclick="' + call + '" style="cursor:pointer;" class="s_tle">' + c + '</td>').join('') + '</tr>';
+            }
+          }
+          box.innerHTML = '<div class="m_table"><table class="m_table_type2" border="1"><tbody><tr>' + head + '</tr>' + body + '</tbody></table></div>';
+        }, 150);
+        return false;
+      }
+      function fnConfirm(a, b) {
+        const msg = kind === 'license' ? { name: a, organ: b } : kind === 'addr' ? { zip: a, name: b } : { name: a };
+        window.opener.postMessage({ type: 'lookup', kind, elemid, ...msg }, '*');
+        window.close();
+      }
+      function fnReset() {
+        window.opener.postMessage({ type: 'lookup', kind, elemid, name: '', organ: '', zip: '' }, '*');
+        window.close();
+      }
+    </script>
+  </body>
+</html>

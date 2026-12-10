@@ -49,6 +49,8 @@ export interface Field {
   nth?: number;
   filledByAgent?: boolean;
   manual?: ManualReason;
+  /** 검색 팝업으로만 넣는 칸: 팝업을 여는 키 (옆의 검색 버튼 키, 칸 자체를 눌러 여는 칸이면 이 칸의 키) */
+  lookup?: string;
 }
 
 /**

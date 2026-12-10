@@ -1,4 +1,13 @@
-export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/**
+ * 탭이 가려지면(다른 창이 덮거나 다른 탭으로 옮기면) 크롬이 페이지 타이머를 1초에 한 번으로 늦춘다: 칸 하나에 1초씩 걸린다.
+ * 확장의 content script가 __clfSleep(background가 대신 재는 대기)을 넣어 두면 가려진 동안에는 그걸 쓴다.
+ */
+type Sleeper = (ms: number) => Promise<void>;
+export const sleep = (ms: number): Promise<void> => {
+  const hook = (window as Window & { __clfSleep?: Sleeper }).__clfSleep;
+  if (hook && document.visibilityState === 'hidden') return hook(ms);
+  return new Promise<void>((r) => setTimeout(r, ms));
+};
 
 export function clean(s: string | null | undefined): string {
   return (s ?? '').replace(/[​ ﻿]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -116,6 +125,27 @@ export function fireChange(el: Element): void {
 
 export function fireKeyup(el: Element): void {
   el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Unidentified' }));
+}
+
+/** "키워드 입력 후 Enter로 검색"처럼 Enter를 눌러야 검색하는 칸 */
+const ENTER_HINT = /enter|엔터/i;
+export function wantsEnter(el: Element): boolean {
+  return ENTER_HINT.test(`${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('title') ?? ''} ${el.getAttribute('aria-label') ?? ''}`);
+}
+
+/**
+ * 검색 칸에서 Enter (keydown → keypress → keyup). jQuery 사이트는 e.keyCode/e.which를 보는데
+ * 생성자로는 못 넣어서 속성을 덮어쓴다. 합성 이벤트는 폼을 제출하지 않지만, 혹시 사이트 코드가 submit을 부르면 잠깐 막는다.
+ */
+export function pressEnter(el: HTMLElement): void {
+  const stop = (e: Event) => e.preventDefault();
+  window.addEventListener('submit', stop, true);
+  setTimeout(() => window.removeEventListener('submit', stop, true), 1500);
+  for (const type of ['keydown', 'keypress', 'keyup'] as const) {
+    const ev = new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, composed: true });
+    for (const p of type === 'keypress' ? ['keyCode', 'which', 'charCode'] : ['keyCode', 'which']) Object.defineProperty(ev, p, { get: () => 13 });
+    el.dispatchEvent(ev);
+  }
 }
 
 export function fireBlur(el: Element): void {

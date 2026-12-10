@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>테스트금융 지원서 (Ark UI)</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    section { margin-bottom: 24px; }
+    .row { display: flex; gap: 16px; margin-bottom: 12px; }
+    .item { display: flex; flex-direction: column; gap: 4px; }
+    .item > label, .item > .label { font-size: 13px; color: #555; }
+    [data-scope="date-picker"][data-part="trigger"] { display: inline-flex; gap: 8px; align-items: center; padding: 6px 10px; border: 1px solid #bbb; border-radius: 6px; background: #fff; min-width: 140px; }
+    [data-scope="date-picker"][data-part="content"] { background: #fff; border: 1px solid #bbb; border-radius: 8px; padding: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.15); }
+    [data-scope="date-picker"][data-part="view-control"] { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; }
+    [data-scope="date-picker"][data-part="table-cell-trigger"] { padding: 6px 8px; text-align: center; cursor: pointer; border-radius: 4px; }
+    [data-scope="date-picker"][data-part="table-cell-trigger"][data-selected] { background: #2563eb; color: #fff; }
+    [data-scope="date-picker"][data-part="table-cell-trigger"][data-outside-range] { color: #bbb; }
+    [data-scope="date-picker"][data-part="table-cell-trigger"][data-disabled] { color: #ddd; cursor: default; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="bundle.js"></script>
+</body>
+</html>

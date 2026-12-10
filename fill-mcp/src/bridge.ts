@@ -45,6 +45,8 @@ export type BridgeRequest =
   | { op: 'external' }
   /** → BridgeTab[] (작업 탭에서 열린 팝업 창·탭) */
   | { op: 'popups'; tabId: number }
+  /** 작업 탭을 이 탭으로 바꾼다 (검색 팝업에서 지원서 탭으로 돌아올 때) → BridgeTab */
+  | { op: 'use'; tabId: number }
   /** 파일 보관함 목록 → VaultFile[] (내용 없이) */
   | { op: 'files' }
   /** 보관함 파일을 칸에 첨부 → AttachOutcome (내용은 확장 안에서만 오간다) */
@@ -92,6 +94,11 @@ export interface LoginOutcome {
 export type BridgeResponse = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string; code?: string };
 
 export const BRIDGE_TIMEOUT = 50000;
+/**
+ * 페이지 스캔은 드롭다운을 하나씩 열어 선택지를 읽느라 칸이 많은 지원서(180칸)에서 40초를 넘긴다.
+ * 제한 시간에 걸리면 페이지 안의 스캔은 계속 돌고, 다시 부른 스캔과 겹쳐 드롭다운을 서로 여닫는다.
+ */
+export const SCAN_TIMEOUT = 150000;
 
 /** fill-mcp 쪽 클라이언트. Node 22 내장 WebSocket을 쓴다 */
 export class BridgeClient {
