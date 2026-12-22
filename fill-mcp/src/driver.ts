@@ -360,6 +360,19 @@ export class DomDriver implements Driver {
     return { frame: f, local: m[2] };
   }
 
+  /**
+   * 프레임 번호를 빼먹은 키("1790:b35"를 "b35"로)를 채운다. 메인 프레임에 그 키가 없고
+   * 다른 프레임 하나에만 있을 때만 바꾼다 (둘 이상이면 어느 칸인지 모르니 그대로 둔다).
+   */
+  private fullKey(page: PageRef, key: string): string {
+    if (key.includes(':') || this.last?.page !== page) return key;
+    const { keys, buttonKeys, scan } = this.last;
+    const all = new Set([...keys, ...buttonKeys, ...(scan.cards ?? []).flatMap((c) => (c.addKey ? [c.addKey] : []))]);
+    if (all.has(key)) return key;
+    const hits = [...all].filter((k) => k.endsWith(`:${key}`));
+    return hits.length === 1 ? hits[0] : key;
+  }
+
   private modalState(page: PageRef): Promise<ModalState> {
     return page
       .main()
@@ -593,6 +606,8 @@ export class DomDriver implements Driver {
       const started = Date.now();
       const page = await this.host.page();
       const before = await this.knownKeys(page);
+      reqs = reqs.map((r) => ({ ...r, key: this.fullKey(page, r.key) }));
+      if (thenClick) thenClick = this.fullKey(page, thenClick);
       // 어댑터가 "채우면 안 되는 칸"으로 표시한 것(자소서로 못 알아본 칸 등)은 페이지에 보내기 전에 막는다
       const adapter = this.adapterFor(page.url());
       const manual = new Map(
@@ -816,6 +831,7 @@ export class DomDriver implements Driver {
       const started = Date.now();
       const page = await this.host.page();
       const before = await this.knownKeys(page);
+      key = this.fullKey(page, key);
       let clicks = 0;
       let text = '';
       for (let i = 0; i < Math.min(Math.max(times, 1), 10); i++) {
@@ -922,6 +938,7 @@ export class DomDriver implements Driver {
       const page = await this.host.page();
       const out: AddRowsResult = { requested: rows.length, rows: [], notices: [], dialogs: [] };
       const initial = await this.knownKeys(page);
+      addKey = this.fullKey(page, addKey);
       const card = initial.scan.cards?.find((c) => c.addKey === addKey);
       const section = card?.title ?? initial.scan.buttons.find((b) => b.key === addKey)?.section;
       const finish = async () => {
@@ -1301,6 +1318,7 @@ export class DomDriver implements Driver {
       }
     } else if (pend) await this.closeSurface(pend.surface);
     const before = await this.knownKeys(origin);
+    if (it.open) it = { ...it, open: this.fullKey(origin, it.open) };
     const fail = async (message: string): Promise<LookupResult> => {
       await this.host.use?.(origin).catch(() => {});
       return { query: it.query, open: it.open, ok: false, message, changedFields: [], dialogs: await this.host.dialogsSince(started) };
@@ -1365,6 +1383,7 @@ export class DomDriver implements Driver {
       const started = Date.now();
       const page = await this.host.page();
       const before = await this.knownKeys(page);
+      if (opts.open) opts = { ...opts, open: this.fullKey(page, opts.open) };
       const done = async (r: Omit<AddressResult, 'newFields' | 'changedFields' | 'dialogs'>): Promise<AddressResult> => {
         // 검색 창으로 옮겨 갔던 작업 탭을 지원서 탭으로 되돌린다
         if (!page.closed()) await this.host.use?.(page).catch(() => {});
@@ -1460,6 +1479,7 @@ export class DomDriver implements Driver {
     return this.run(async () => {
       const page = await this.host.page();
       const scan = await this.scanPage(page, false);
+      items = items.map((i) => ({ ...i, key: this.fullKey(page, i.key) }));
       const results: AttachItemResult[] = [];
       for (const it of items) {
         const field = scan.fields.find((f) => f.key === it.key);
@@ -1570,7 +1590,7 @@ export class DomDriver implements Driver {
     type Watch = { modal: boolean; modalTitle: string; url: string; rows: number; files: number; values: Record<string, string> };
     const byFrame = new Map<FrameRef, string[]>();
     for (const k of opts.keys ?? []) {
-      const loc = this.resolve(page, k);
+      const loc = this.resolve(page, this.fullKey(page, k));
       if (loc) byFrame.set(loc.frame, [...(byFrame.get(loc.frame) ?? []), loc.local]);
     }
     const read = async (): Promise<Watch> => {

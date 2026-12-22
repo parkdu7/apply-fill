@@ -22,6 +22,11 @@ for (const f of readdirSync(dir).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test
     if (!line.trim()) continue;
     try {
       const e = JSON.parse(line);
+      // 예전 기록: "누르지 않는 버튼" 안내를 실패로 세던 것
+      if (!e.ok && e.fails?.length) {
+        e.fails = e.fails.filter((f) => !f.startsWith('⛔ 누르지 않는 버튼'));
+        e.ok = !e.fails.length;
+      }
       if (!siteFilter || (e.site ?? '').includes(siteFilter)) entries.push(e);
     } catch {
       /* 깨진 줄은 건너뛴다 */

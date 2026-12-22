@@ -227,6 +227,30 @@ export function lookupState(mode: LookupMode): LookupState {
   return st;
 }
 
+/** 도로명과 건물번호(읍면동과 지번)를 따로 받는 주소 창의 번호 칸: [본번, 부번] */
+const NUMBER_HINT = /건물\s*번호|지번|번지|본번|부번|앞자리|뒷자리|bldg_?(no|num)|bobn|sbbn/i;
+
+function numberInputs(root: HTMLElement, search: HTMLInputElement): HTMLInputElement[] {
+  return Array.from(root.querySelectorAll<HTMLInputElement>(TEXT_INPUT))
+    .filter((i) => i !== search && usableInput(i))
+    .filter((i) => NUMBER_HINT.test(`${i.name} ${i.id} ${i.placeholder} ${i.title} ${i.getAttribute('aria-label') ?? ''} ${Array.from(i.labels ?? []).map((l) => l.textContent).join(' ')}`))
+    .slice(0, 2);
+}
+
+/** "경기도 성남시 분당구 행복로 18-2" → 도로명 "행복로", 번호 18·2. 번호가 없으면 undefined */
+function splitRoad(query: string): { road: string; main: string; sub: string } | undefined {
+  const m = /(?:^|\s)([^\s]*(?:로|길|동|리|가|읍|면))\s*(\d+)(?:\s*-\s*(\d+))?(?=$|[\s,(])/.exec(query.trim());
+  return m ? { road: m[1], main: m[2], sub: m[3] ?? '' } : undefined;
+}
+
+function typeInto(input: HTMLInputElement, value: string): void {
+  input.focus();
+  setNativeValue(input, value);
+  fireInput(input, value);
+  fireChange(input);
+  fireKeyup(input);
+}
+
 /** 검색어를 넣고 검색한다 (검색 버튼 → 폼 제출 → Enter). 검색 칸이 없으면 false */
 export function lookupSearch(mode: LookupMode, query: string): boolean {
   const root = surface(mode);
@@ -238,11 +262,11 @@ export function lookupSearch(mode: LookupMode, query: string): boolean {
   const none = noticeElement(root);
   if (none) stale.add(none);
   for (const e of Array.from(root.querySelectorAll('[class*="search_status" i]'))) stale.add(e);
-  input.focus();
-  setNativeValue(input, query);
-  fireInput(input, query);
-  fireChange(input);
-  fireKeyup(input);
+  const numbers = numberInputs(root, input);
+  const split = numbers.length ? splitRoad(query) : undefined;
+  // 앞 검색에서 남은 번호가 있으면 결과가 좁아지니 번호가 없는 검색어면 비운다
+  numbers.forEach((n, i) => typeInto(n, (i === 0 ? split?.main : split?.sub) ?? ''));
+  typeInto(input, split?.road ?? query);
   const btn = searchButton(root, input);
   if (btn) pointerClick(btn);
   else if (input.form) input.form.requestSubmit();

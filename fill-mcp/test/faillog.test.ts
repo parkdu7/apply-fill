@@ -21,6 +21,10 @@ test('실패 줄: ✗ ⛔ 오류만', () => {
   assert.deepEqual(failureLines(text), ['✗ 불일치 f3 "학교검색" — 목록이 열리지 않음', '⛔ 거부 f4 "전공" — 비활성화된 칸입니다']);
 });
 
+test('실패 줄: "누르지 않는 버튼" 안내는 빼고, 못 찾은 칸은 센다', () => {
+  assert.deepEqual(failureLines('⛔ 누르지 않는 버튼(제출·삭제 계열): "로그아웃"\n? 못 찾음 f10 "" — 칸을 찾지 못함'), ['? 못 찾음 f10 "" — 칸을 찾지 못함']);
+});
+
 test('기록: 날짜별 jsonl, 실패한 검색 팝업은 사이트마다 한 번만 화면 저장', async () => {
   let snaps = 0;
   const log = new FailLog({

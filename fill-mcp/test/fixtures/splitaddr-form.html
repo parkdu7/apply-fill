@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <title>입사지원서</title>
+    <style>
+      .layerPopup { display: none; position: fixed; inset: 0; background: #fff; }
+      .layerPopup.on { display: block; }
+      .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <h2>기본정보</h2>
+    <div><label for="nm">이름</label><input type="text" id="nm" /></div>
+    <div><label for="en">영문이름</label><input type="text" id="en" /></div>
+    <div><label for="tel">연락처</label><input type="text" id="tel" /></div>
+    <!-- 도로명과 건물번호를 따로 받는 자체 주소 창: 지원서 칸의 placeholder가 "도로명 주소"라 우편번호 창으로 착각하기 쉽다 -->
+    <div>
+      <label for="address1" class="sr-only">우편번호</label>
+      <input type="text" id="address1" placeholder="우편번호" disabled />
+      <button type="button" onclick="openZip()">우편번호 검색</button>
+      <label for="address2" class="sr-only">도로명 주소</label>
+      <input type="text" id="address2" placeholder="도로명 주소" disabled />
+      <label for="address3">상세주소</label><input type="text" id="address3" />
+    </div>
+    <div id="popup_find_zipcode" class="layerPopup full">
+      <h2>우편번호</h2>
+      <form>
+        <fieldset>
+          <legend>우편번호 조회</legend>
+          <div class="form-wrap">
+            <div class="form-group">
+              <label><input type="radio" name="gb" value="L" checked /><span>도로명주소(신주소)</span></label>
+              <label><input type="radio" name="gb" value="G" /><span>지번주소(구주소)</span></label>
+            </div>
+            <div class="group"><div>
+              <div class="form-group"><label for="emd_nm">도로명</label><input id="emd_nm" type="text" name="emd_nm" placeholder="입력해 주세요" /></div>
+              <div class="form-group">
+                <p>건물번호</p>
+                <label for="emd_no_1" class="sr-only">건물번호 앞자리</label><input id="emd_no_1" type="text" name="emd_no_1" />
+                <label for="emd_no_2" class="sr-only">건물번호 뒷자리</label><input id="emd_no_2" type="text" name="emd_no_2" />
+              </div>
+            </div></div>
+            <button type="button" onclick="search()">조회</button>
+          </div>
+        </fieldset>
+      </form>
+      <table>
+        <thead><tr><th>우편번호</th><th>주소</th></tr></thead>
+        <tbody id="list"></tbody>
+      </table>
+      <button type="button" onclick="closeZip()">닫기</button>
+    </div>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const DB = [
+        ['13561', '행복로', '18', '', '경기도 성남시 분당구 행복로 18 (가상동,예시마을)'],
+        ['47001', '행복로', '18', '', '부산광역시 사상구 행복로 18 (가상동)'],
+        ['13563', '행복로', '18', '2', '경기도 성남시 분당구 행복로 18-2 (가상동)'],
+      ];
+      window.searches = [];
+      window.formTyped = 0;
+      $('address2').addEventListener('input', () => window.formTyped++);
+      function openZip() { $('list').innerHTML = ''; for (const i of ['emd_nm', 'emd_no_1', 'emd_no_2']) $(i).value = ''; $('popup_find_zipcode').classList.add('on'); }
+      function closeZip() { $('popup_find_zipcode').classList.remove('on'); }
+      function search() {
+        const [road, a, b] = ['emd_nm', 'emd_no_1', 'emd_no_2'].map((i) => $(i).value.trim());
+        window.searches.push([road, a, b]);
+        $('list').innerHTML = '';
+        setTimeout(() => {
+          const hit = DB.filter((d) => d[1] === road && (!a || d[2] === a) && (!b || d[3] === b));
+          if (!hit.length) $('list').innerHTML = "<tr><td colspan='2'>검색된 주소가 없습니다.</td></tr>";
+          for (const d of hit) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `<td>${d[0]}</td><td><a href="#">${d[4]}</a><span style="display:none">4113510900></span></td>`;
+            tr.addEventListener('click', () => { closeZip(); $('address1').value = d[0]; $('address2').value = d[4]; });
+            $('list').append(tr);
+          }
+        }, 150);
+      }
+    </script>
+  </body>
+</html>

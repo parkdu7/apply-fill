@@ -9,7 +9,11 @@ const EXAMPLE_PH = /예\)|도로명|지번|건물명|판교역로|동\/읍\/면/
 function searchInput(): HTMLInputElement | null {
   const byId = document.querySelector<HTMLInputElement>('#region_name, input[name="region_name"]');
   if (byId) return byId;
-  return Array.from(document.querySelectorAll<HTMLInputElement>('input[type="text"], input[type="search"], input:not([type])')).find((i) => EXAMPLE_PH.test(i.placeholder)) ?? null;
+  // 지원서의 "도로명 주소" 칸(잠겨 있거나 다른 칸들과 섞여 있음)을 검색 칸으로 착각하면 거기에 검색어를 쳐 버린다.
+  // 우편번호 창은 쓸 수 있는 칸이 검색 칸 하나뿐인 작은 화면이다
+  const usable = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="text"], input[type="search"], input:not([type])')).filter((i) => visible(i) && !i.disabled && !i.readOnly);
+  if (usable.length > 2) return null;
+  return usable.find((i) => EXAMPLE_PH.test(i.placeholder)) ?? null;
 }
 
 interface ResultItem {

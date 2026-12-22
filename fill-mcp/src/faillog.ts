@@ -31,12 +31,12 @@ export function redact(s: string): string {
     .slice(0, 200);
 }
 
-/** 결과 글에서 실패 줄만 */
+/** 결과 글에서 실패 줄만. "누르지 않는 버튼" 줄은 화면 읽기의 안내라 실패가 아니다 */
 export function failureLines(text: string): string[] {
   return text
     .split('\n')
     .map((l) => l.trim())
-    .filter((l) => /^(✗|⛔)/.test(l) || /^오류[:：]/.test(l) || /^⚠ 실패/.test(l))
+    .filter((l) => (/^(✗|⛔|\? 못 찾음)/.test(l) && !/^⛔ 누르지 않는 버튼/.test(l)) || /^오류[:：]/.test(l) || /^⚠ 실패/.test(l))
     .slice(0, 20)
     .map(redact);
 }
